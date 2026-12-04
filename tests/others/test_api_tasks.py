@@ -235,7 +235,10 @@ async def test_submit_202_envelope_headers(client, monkeypatch, tmp_path):
 
 async def test_dedup_normalizes_url(client, monkeypatch, tmp_path):
     """同 URL 去重：host 大小写 / fragment 差异不产生新任务。"""
-    _install_stub(monkeypatch, tmp_path)
+    # 首个任务挂起不结束：去重只覆盖 queued/running，任务一旦跑完就得走校验（stub 的
+    # keyword 区分大小写，STUB.example 必然 422）。不挂起的话结果取决于线程调度时序，
+    # 与别的用例同进程跑时偶发失败。
+    _install_stub(monkeypatch, tmp_path, behavior="hang", hang_event=asyncio.Event())
     r1 = await _submit(client, "https://stub.example/abc")
     id1 = r1.json()["task_id"]
     r2 = await _submit(client, "https://STUB.example/abc#fragment")
@@ -245,7 +248,7 @@ async def test_dedup_normalizes_url(client, monkeypatch, tmp_path):
 
 async def test_queue_full_order_dedup_before_429(client, monkeypatch, tmp_path):
     """队列满时：同 URL 仍拿回既有 task_id，新 URL 才 429。"""
-    _install_stub(monkeypatch, tmp_path)
+    _install_stub(monkeypatch, tmp_path, behavior="hang", hang_event=asyncio.Event())  # 同上：保持活跃
     r1 = await _submit(client, "https://stub.example/abc")
     task_id = r1.json()["task_id"]
 

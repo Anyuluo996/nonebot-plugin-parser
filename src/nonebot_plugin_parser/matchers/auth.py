@@ -364,13 +364,15 @@ def super_or_authorized(item: str) -> Permission:
 
 
 def private_authorized(item: str) -> Permission:
-    """构造 Permission:私聊场景下,SUPERUSER 或被授权 ``item`` 的用户放行。
+    """构造 Permission：SUPERUSER 任何场景放行；其余用户须在私聊且已获授权 ``item``。
 
-    用于需要限定私聊的凭据命令(如 ``blogin``):群聊一律拒绝,私聊按授权判定。
-    语义 = ``is_private AND (is_super OR is_authorized(item))``。
+    用于凭据命令（如 ``blogin``）。实际语义 = ``is_super OR (is_private AND
+    is_authorized(item))``：``SUPERUSER |`` 是 any 语义，在群聊同样短路放行，
+    **并不**对 SUPERUSER 强制私聊。这是有意保留的现状——SUPERUSER 在群里执行
+    ``blogin`` 时二维码会发进群，谁先扫谁登录；需要限定私聊请自己到私聊里执行。
 
-    注意: NoneBot 不允许 Permission 之间用 ``&``, 故把私聊检查与授权检查
-    合并进同一个 check 函数, 用 ``SUPERUSER |`` 短路超管。
+    ``SUPERUSER |`` 短路超管，省掉私聊检查里的授权查询；NoneBot 的 Permission 之间
+    不能用 ``&`` 组合，故私聊检查与授权检查合并在同一个 check 函数里。
     """
 
     async def _private_authorized_check(sess: Session = UniSession()) -> bool:

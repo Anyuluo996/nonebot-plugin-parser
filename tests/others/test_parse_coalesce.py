@@ -12,8 +12,8 @@ nonebot_plugin_parser.* 的 import 放测试函数内部（conftest 的 session 
 插件加载）。
 """
 
-import asyncio
 import re
+import asyncio
 
 import pytest
 
@@ -139,7 +139,7 @@ async def _pump(rounds: int):
 
 
 async def _wait_reactions(seen, count: int):
-    while seen["reactions"] < count:
+    while seen["reactions"] < count:  # noqa: ASYNC110 -- 让步泵: 按固定条件推进任务交错, 非定时轮询
         await asyncio.sleep(0)
 
 
@@ -213,9 +213,7 @@ async def test_leader_failure_never_hangs_followers(coalesce_env, monkeypatch, t
     assert seen["parses"] == 1
 
     gate.set()
-    results = await asyncio.wait_for(
-        asyncio.gather(leader, follower, return_exceptions=True), timeout=10
-    )
+    results = await asyncio.wait_for(asyncio.gather(leader, follower, return_exceptions=True), timeout=10)
 
     assert isinstance(results[0], RuntimeError), "领头异常上抛（现状行为不变）"
     assert results[1] is None, "跟随者不受领头上抛影响"

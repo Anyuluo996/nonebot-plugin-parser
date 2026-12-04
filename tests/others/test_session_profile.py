@@ -57,7 +57,7 @@ def _fake_result(render_image=None, **extra):
 def profile_env(tmp_path, monkeypatch):
     """隔离开关存储与本地缓存：群开关数据指向临时状态，结束后清缓存。"""
     from nonebot_plugin_parser import matchers as matchers_mod
-    from nonebot_plugin_parser import douyin_slides_switch, platform_switch
+    from nonebot_plugin_parser import platform_switch, douyin_slides_switch
 
     monkeypatch.setattr(platform_switch, "_DISABLED_PLATFORMS_DICT", {})
     monkeypatch.setattr(douyin_slides_switch, "_LEGACY_GROUPS", set())
@@ -102,7 +102,7 @@ def test_profile_normalized_default_group_shares_cache(profile_env, tmp_path):
 
 
 def test_disabled_platform_group_does_not_hit_default_entry(profile_env, tmp_path):
-    from nonebot_plugin_parser import douyin_slides_switch, platform_switch
+    from nonebot_plugin_parser import platform_switch
     from nonebot_plugin_parser.api import rcache
     from nonebot_plugin_parser.matchers import _cache_result, _get_cached_result
     from nonebot_plugin_parser.session_profile import profile_token, session_profile
@@ -156,7 +156,6 @@ def test_slides_legacy_group_isolated_from_default(profile_env, tmp_path):
 
 def test_make_key_default_profile_format_unchanged():
     from nonebot_plugin_parser.api import rcache
-    from nonebot_plugin_parser.config import pconfig
 
     url = "https://example.com/watch/1"
     expected = f"pcache:v1:{rcache.cfg_fingerprint()}:{rcache.url_key(url)}"
@@ -215,7 +214,7 @@ async def test_resolved_keyword_survives_cross_parser_route():
     ``parser.parse(keyword, searched)``）与 B 站自带短链分支（handler 内再
     ``self.parse(...)``）都经由 ``BaseParser.parse``，resolved_keyword 为
     最终 handler 的 keyword —— 这里用两个桩 parser 复现同一调用形态。"""
-    from nonebot_plugin_parser.parsers import BaseParser, Platform, handle
+    from nonebot_plugin_parser.parsers import Platform, BaseParser, handle
 
     class _Outer(BaseParser):
         _abstract_parser = True

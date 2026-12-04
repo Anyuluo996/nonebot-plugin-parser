@@ -17,7 +17,6 @@ import pytest
 @pytest.fixture
 def quota_env(tmp_path, monkeypatch):
     from nonebot_plugin_parser.api import media
-    from nonebot_plugin_parser.config import pconfig
 
     real_root = media.MEDIA_ROOT
     monkeypatch.setattr(media, "MEDIA_ROOT", tmp_path / "api_media")

@@ -2,8 +2,6 @@
 测试平台控制命令 - 完整测试
 """
 
-import pytest
-
 
 class TestCommandHandlerIntegration:
     """测试命令处理器集成"""
@@ -11,11 +9,13 @@ class TestCommandHandlerIntegration:
     def setup_method(self):
         """每个测试前清空数据"""
         from nonebot_plugin_parser.matchers.filter import _DISABLED_PLATFORMS_DICT
+
         _DISABLED_PLATFORMS_DICT.clear()
 
     def teardown_method(self):
         """每个测试后清空数据"""
         from nonebot_plugin_parser.matchers.filter import _DISABLED_PLATFORMS_DICT
+
         _DISABLED_PLATFORMS_DICT.clear()
 
     def test_disable_single_platform_english(self):
@@ -39,6 +39,7 @@ class TestCommandHandlerIntegration:
             def scene(self):
                 class MockScene:
                     is_private = False
+
                 return MockScene()
 
         session = MockSession()
@@ -79,6 +80,7 @@ class TestCommandHandlerIntegration:
             def scene(self):
                 class MockScene:
                     is_private = False
+
                 return MockScene()
 
         session = MockSession()
@@ -115,6 +117,7 @@ class TestCommandHandlerIntegration:
             def scene(self):
                 class MockScene:
                     is_private = False
+
                 return MockScene()
 
         session = MockSession()
@@ -152,6 +155,7 @@ class TestCommandHandlerIntegration:
             def scene(self):
                 class MockScene:
                     is_private = False
+
                 return MockScene()
 
         session = MockSession()
@@ -183,6 +187,7 @@ class TestCommandHandlerIntegration:
             def scene(self):
                 class MockScene:
                     is_private = False
+
                 return MockScene()
 
         session = MockSession()
@@ -255,7 +260,3 @@ class TestCommandArgParsing:
 
         # strip 后的空字符串
         assert bool("   ".strip()) is False
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

@@ -157,7 +157,8 @@ async def test_roundtrip_and_local_reuse(rcache_env, tmp_path):
     assert staged == _STAGED
     assert total == 10
     dest = media.task_media_dir(new_id) / _FILENAME
-    assert dest.is_file() and dest.read_bytes() == b"0123456789"
+    assert dest.is_file()
+    assert dest.read_bytes() == b"0123456789"
     assert rcache.metrics["hit_local"] == 1
 
 
@@ -356,7 +357,9 @@ async def test_peer_pull_with_mocked_stream(rcache_env, monkeypatch, tmp_path):
 
     class FakeStreamResp:
         status_code = 200
-        headers = {"content-length": str(len(media_bytes))}
+
+        def __init__(self):
+            self.headers = {"content-length": str(len(media_bytes))}
 
         def aiter_bytes(self):
             async def _gen():
@@ -373,7 +376,8 @@ async def test_peer_pull_with_mocked_stream(rcache_env, monkeypatch, tmp_path):
     class FakeDirectClient:
         def stream(self, method, url, **kw):
             assert kw.get("follow_redirects") is False
-            assert "exp=" in url and "sig=" in url
+            assert "exp=" in url
+            assert "sig=" in url
             return FakeStreamResp()
 
     class FakeDownloader:
@@ -387,7 +391,7 @@ async def test_peer_pull_with_mocked_stream(rcache_env, monkeypatch, tmp_path):
     new_id = "a" * 22
     got = await rcache.get(_URL_NORM, new_id)
     assert got is not None, "跨机拉取应成功"
-    payload, staged, total = got
+    _payload, staged, _total = got
     assert staged == _STAGED
     dest = media.task_media_dir(new_id) / _FILENAME
     assert dest.read_bytes() == media_bytes
@@ -423,7 +427,9 @@ async def test_peer_pull_404_rolls_back(rcache_env, monkeypatch):
 
     class FakeStreamResp:
         status_code = 404
-        headers = {}
+
+        def __init__(self):
+            self.headers = {}
 
         async def __aenter__(self):
             return self
@@ -462,7 +468,9 @@ async def test_pull_deadline_falls_back(rcache_env, monkeypatch):
 
     class FakeStreamResp:
         status_code = 200
-        headers = {"content-length": "10"}
+
+        def __init__(self):
+            self.headers = {"content-length": "10"}
 
         def aiter_bytes(self):
             async def _gen():
@@ -617,7 +625,7 @@ async def test_heartbeat_no_false_alarm_on_restart(rcache_env, monkeypatch):
     # 第一次启动：写 nonce 文件 + 心跳
     await rcache.heartbeat()
     inst_key = f"{rcache._INSTANCE_KEY_PREFIX}host-a"
-    first = json.loads(fake.store[inst_key])
+    json.loads(fake.store[inst_key])  # 心跳已写入, 只需保证键存在
     # 模拟重启：模块级 nonce 缓存清空但持久文件不变
     rcache._heartbeat_nonce = None
     warns = []

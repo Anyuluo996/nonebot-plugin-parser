@@ -84,7 +84,8 @@ def test_device_fingerprint_is_stable(qqapi) -> None:
     """设备指纹必须跨调用稳定（服务端做一致性校验，不能每次换）。"""
     _require_engine(qqapi)
     dev = qqapi.current_device()
-    assert dev.android_id and dev.boot_id
+    assert dev.android_id
+    assert dev.boot_id
     assert dev.udid.startswith("ffffffff")
     assert len(dev.udid) == 32
     assert qqapi.current_device() is dev
@@ -124,7 +125,7 @@ class TestQrcToLrc:
         "[ar:周杰伦]\n"
         "[offset:0]\n"
         "[0,2250]天(0,160)气(160,160) (320,160)晴(640,160)朗(800,160)\n"
-        '[2250,2250]故(2250,450)事(2700,450)\n'
+        "[2250,2250]故(2250,450)事(2700,450)\n"
         '">\n'
         "</LyricInfo>\n"
         "</QrcInfos>"
@@ -174,11 +175,7 @@ class TestQrcToLrc:
 
     def test_xml_entity_unescaped(self, qqapi) -> None:
         """XML 实体要走 ET 解析才能正确反转义。"""
-        qrc = (
-            '<QrcInfos><Lyric_1 LyricType="1" LyricContent="'
-            "[0,100]Rock &amp; Roll(0,100)"
-            '"></Lyric_1></QrcInfos>'
-        )
+        qrc = '<QrcInfos><Lyric_1 LyricType="1" LyricContent="[0,100]Rock &amp; Roll(0,100)"></Lyric_1></QrcInfos>'
         assert "Rock & Roll" in qqapi.protocol_qrc_to_lrc(qrc)
 
     def test_skips_translation_lyric_type(self, qqapi) -> None:
@@ -301,7 +298,7 @@ def test_parse_ck(qqcred) -> None:
 # 降级
 # --------------------------------------------------------------------------- #
 def test_parser_registered() -> None:
-    from nonebot_plugin_parser.parsers import _QQMUSIC_AVAILABLE, PARSERS
+    from nonebot_plugin_parser.parsers import PARSERS, _QQMUSIC_AVAILABLE
 
     if _QQMUSIC_AVAILABLE:
         assert "qqmusic" in PARSERS, list(PARSERS)

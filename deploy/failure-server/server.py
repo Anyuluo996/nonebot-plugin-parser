@@ -4,7 +4,8 @@
 
 安全模型：
 - POST /api/report 公开（无需 key），靠多重校验防滥用：
-  · URL 域名白名单（必须来自已知平台）
+  · URL 域名白名单：能判定域名的必须来自已知平台；判定不出域名的形态
+    （裸 BV 号、``favlist?fid=``、红果分享文案）由 platform 枚举 + 限流兜底
   · platform 必须在已知枚举集合
   · 速率限制（5 次/分钟/IP）
   · 请求体大小上限 + 字段长度上限
@@ -15,6 +16,7 @@
 """
 
 import os
+import re
 import hmac
 import time
 import asyncio
@@ -22,13 +24,13 @@ import hashlib
 import logging
 import sqlite3
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import suppress, contextmanager, asynccontextmanager
 from collections import defaultdict
 from urllib.parse import urlparse
 
 from fastapi import Query, Header, FastAPI, Request, HTTPException
 from pydantic import Field, BaseModel, field_validator
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("failure-server")
@@ -45,16 +47,21 @@ _rate_buckets: dict[str, list[float]] = defaultdict(list)
 
 MIN_KEY_LEN = 32
 
-# 已知平台域名白名单（POST 上报的 url 必须命中其一，子域也算）
+# 已知平台域名白名单（POST 上报的 url 能判定出域名时必须命中其一，子域也算）。
+# 与插件 handler 正则同步：新增平台的域名要补到这里，否则该平台的上报全部 403 且
+# 客户端会放弃该记录。插件仓库的 tests/others/test_failure_report_contract.py 会用
+# 每个 handler 的真实样本打一遍本文件，漏域名在 CI 就会暴露。
 ALLOWED_DOMAINS: frozenset[str] = frozenset(
     {
-        # bilibili
+        # bilibili（b23.tv / bili2233.cn 为分享短链）
         "bilibili.com",
         "b23.tv",
+        "bili2233.cn",
         "biligame.com",
-        # douyin
+        # douyin（webcast.amemv.com 为直播分享域名）
         "douyin.com",
         "iesdouyin.com",
+        "webcast.amemv.com",
         # nga
         "nga.178.com",
         "ngabbs.com",
@@ -86,6 +93,13 @@ ALLOWED_DOMAINS: frozenset[str] = frozenset(
         "zhihu.com",
         # tieba
         "tieba.baidu.com",
+        # 小黑盒
+        "xiaoheihe.cn",
+        # QQ 音乐（i.y.qq.com / c6.y.qq.com 等均为其子域）
+        "y.qq.com",
+        # 酷安（coolapk1s.com 为分享短链）
+        "coolapk.com",
+        "coolapk1s.com",
         # hongguo（红果短剧）: App 分享短链/H5 中间页在 novelquickapp.com，
         # applink.novelquickapp.com 是深链子域，网页版为 hongguoduanju.com。
         # 缺这三个域名时红果失败上报 100% 403，客户端 mark_reported 后永久丢弃。
@@ -94,12 +108,13 @@ ALLOWED_DOMAINS: frozenset[str] = frozenset(
         "hongguoduanju.com",
         # 其他平台
         "lofter.com",
-        "coolapk.com",
         "hupu.com",
         "heybox.com",
         "buff.163.com",
         "duitang.com",
+        # 网易云（163cn.tv 为分享短链）
         "music.163.com",
+        "163cn.tv",
         "kugou.com",
         "pixiv.net",
         "pixivision.net",
@@ -138,13 +153,57 @@ ALLOWED_PLATFORMS: frozenset[str] = frozenset(
     }
 )
 
-app = FastAPI(title="parser-failure-server", docs_url=None, redoc_url=None, openapi_url=None)
+# 请求体大小上限（字节）。report 载荷各字段上限合计 < 7 KB，16 KB 已留足 JSON
+# 冗余；超限直接 413，不再让 pydantic 白白解析超大请求。不读 body、只看
+# Content-Length：chunked（无该 header）的极端请求由反代层 client_max_body_size 兜底。
+_MAX_BODY_BYTES = 16 * 1024
 
 
-# ── 启动检查 ──────────────────────────────────────────────────────
+async def _enforce_body_size_limit(request: Request, call_next):
+    """独立小中间件：Content-Length 超限直接 413。"""
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > _MAX_BODY_BYTES:
+        return JSONResponse(status_code=413, content={"detail": "request body too large"})
+    return await call_next(request)
 
 
-@app.on_event("startup")
+# 持引用防 GC：asyncio 只保留 create_task 返回值的弱引用，悬空任务可能被中途回收
+_maintenance_task: "asyncio.Task[None] | None" = None
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    """启动检查 + 保留清理 + 维护循环；关闭时回收后台任务。
+
+    引用的几个函数定义在本文件更下方，调用发生在 lifespan 进入时，名字届时已绑定。
+    """
+    _startup_checks()
+    _run_retention_cleanup()
+    global _maintenance_task
+    _maintenance_task = asyncio.create_task(_maintenance_loop())
+    try:
+        yield
+    finally:
+        task, _maintenance_task = _maintenance_task, None
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(
+    title="parser-failure-server",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=_lifespan,
+)
+app.middleware("http")(_enforce_body_size_limit)
+
+
+# ── 启动检查（由 _lifespan 在应用启动时调用） ─────────────────────
+
+
 def _startup_checks():
     if len(API_KEY) < MIN_KEY_LEN:
         raise RuntimeError(f"API_KEY 未设或长度 < {MIN_KEY_LEN}，拒绝启动")
@@ -189,19 +248,51 @@ def _prune_rate_buckets() -> None:
             _rate_buckets.pop(ip, None)
 
 
-def _is_allowed_domain(url: str) -> bool:
-    """url 的 host 命中白名单（精确或为白名单域名的子域）即放行。"""
+_HOSTNAME_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+_IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+# 形似域名、实为文件名的结尾（``playsong.html?songmid=`` 这类匹配片段），不是 TLD
+_NOT_TLD = frozenset({"html", "htm", "php", "jsp", "asp", "aspx", "json", "xml", "txt", "csv"})
+
+
+def _is_hostname(host: str) -> bool:
+    """形如域名才算：标签为字母数字加连字符、TLD 至少两个字母；纯数字首段（``123.html``）不算。"""
+    if not host or not _HOSTNAME_RE.match(host):
+        return False
+    first, _, last = host.partition(".")
+    return not first.isdigit() and last not in _NOT_TLD
+
+
+def _extract_host(url: str) -> str | None:
+    """上报 url 的域名（小写）。
+
+    客户端上报的 url 不一定是完整链接：handler 正则的匹配片段可能不带 scheme
+    （``b23.tv/abc``），甚至不含域名（裸 ``BV…``、``favlist?fid=``、红果分享文案）。
+    旧实现直接 ``urlparse().hostname``，这几种一律得到空域名并被 403，客户端还把
+    记录标成已上报，导致上报端到端失效。
+
+    返回 None 表示判定不出域名，调用方按 platform 枚举放行；空串表示带着 scheme
+    却给不出合法域名（非法 URL、IP 字面量），调用方拒绝。
+    """
+    u = url.strip()
+    has_scheme = "://" in u
     try:
-        host = urlparse(url).hostname or ""
-    except (ValueError, TypeError):
-        return False
-    host = host.lower()
-    if not host:
-        return False
-    for d in ALLOWED_DOMAINS:
-        if host == d or host.endswith("." + d):
-            return True
-    return False
+        if has_scheme:
+            host = (urlparse(u).hostname or "").rstrip(".").lower()
+        else:
+            host = re.split(r"[/?#]", u, maxsplit=1)[0].strip().lower().rstrip(".")
+    except ValueError:
+        # urlparse 对非法 IPv6 字面量等抛 ValueError
+        return ""
+    if _is_hostname(host):
+        return host
+    if _IPV4_RE.match(host):
+        return ""
+    return "" if has_scheme else None
+
+
+def _host_allowed(host: str) -> bool:
+    """域名命中白名单（精确或为白名单域名的子域）即放行。"""
+    return any(host == d or host.endswith("." + d) for d in ALLOWED_DOMAINS)
 
 
 # ── SQLite ───────────────────────────────────────────────────────
@@ -269,12 +360,6 @@ class ReportPayload(BaseModel):
             raise ValueError(f"unknown platform: {v}")
         return v
 
-    @field_validator("url")
-    @classmethod
-    def _url_must_be_whitelisted(cls, v: str) -> str:
-        # 实例方法无法访问 frozenset，校验放端点里（需 _is_allowed_domain）
-        return v
-
 
 # ── 端点 ─────────────────────────────────────────────────────────
 
@@ -282,8 +367,10 @@ class ReportPayload(BaseModel):
 @app.post("/api/report")
 async def report(payload: ReportPayload, request: Request):
     """公开上报端点（无需 key）。靠白名单/枚举/限流/去重防滥用。"""
-    # 1. URL 域名白名单
-    if not _is_allowed_domain(payload.url):
+    # 1. URL 域名：能判定域名就必须命中白名单；判定不出域名的形态（裸 ID / 分享文案）
+    #    已由上面的 platform 校验限定为已知平台。放在限流之前 —— 403 不消耗限流额度
+    host = _extract_host(payload.url)
+    if host is not None and not _host_allowed(host):
         raise HTTPException(403)
     # 2. 速率限制
     _check_rate(request.client.host if request.client else "unknown")
@@ -400,27 +487,12 @@ def _run_retention_cleanup():
             log.info("[cleanup] removed %s records older than %s days", n, RETENTION_DAYS)
 
 
-@app.on_event("startup")
-def _cleanup_old():
-    _run_retention_cleanup()
-
-
-# 持引用防 GC：asyncio 只保留 create_task 返回值的弱引用，悬空任务可能被中途回收
-_maintenance_task: "asyncio.Task[None] | None" = None
-
-
-@app.on_event("startup")
-async def _start_maintenance_loop():
+async def _maintenance_loop():
     """每小时执行一次保留清理 + 限流桶瘦身（公开端点常驻，不靠重启兜底）。"""
-    global _maintenance_task
-
-    async def _loop():
-        while True:
-            await asyncio.sleep(3600)
-            try:
-                _run_retention_cleanup()
-                _prune_rate_buckets()
-            except Exception:
-                log.exception("[maintenance] periodic cleanup failed")
-
-    _maintenance_task = asyncio.create_task(_loop())
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            _run_retention_cleanup()
+            _prune_rate_buckets()
+        except Exception:
+            log.exception("[maintenance] periodic cleanup failed")

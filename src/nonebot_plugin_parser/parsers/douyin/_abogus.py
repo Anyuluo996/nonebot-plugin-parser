@@ -19,6 +19,9 @@
     Purpose:
         This file is used to generate the `a_bogus` parameter for the Douyin Web API.
 
+本文件为 GPL-3.0 来源代码: 仓库内许可声明见 THIRD_PARTY_NOTICES.md, GPL-3.0
+全文见 LICENSES/GPL-3.0.txt (均在仓库根目录)。
+
 依赖 ``gmssl`` 提供国密 SM3 哈希 (a_bogus 内部用 SM3 而非 MD5/SHA)。
 
 典型用法::

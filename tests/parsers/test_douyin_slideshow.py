@@ -128,9 +128,7 @@ async def test_slideshow_replaces_images_when_bgm_present(monkeypatch):
     assert len(slides_downloads) == 3
     assert await video.get_cover_path() == Path("/fake/slides0.jpg")
     # 合成拿到全部 3 张图(均为 image 段)与 BGM
-    assert composed["segments"] == [
-        (Path(f"/fake/slides{i}.jpg"), "image") for i in range(3)
-    ]
+    assert composed["segments"] == [(Path(f"/fake/slides{i}.jpg"), "image") for i in range(3)]
     assert composed["audio_path"] == Path("/fake/bgm.mp3")
 
     # 降级出口接线: 合成失败时渲染层可惰性回退逐项直发(旧行为),
@@ -178,7 +176,8 @@ async def test_mixed_note_merges_into_single_video(monkeypatch):
     assert result.img_contents == []
     video = result.video_contents[0]
     assert await video.get_path() == Path("/fake/slideshow.mp4"), "合成任务应正常完成"
-    assert len(downloads["video"]) == 1 and "play" in downloads["video"][0], "实况视频应作为媒体段下载"
+    assert len(downloads["video"]) == 1, "实况视频应作为媒体段下载"
+    assert "play" in downloads["video"][0], "实况视频应作为媒体段下载"
     assert len(downloads["audio"]) == 1, "BGM 只下载一次"
 
 
@@ -217,6 +216,7 @@ async def test_all_live_note_merges_into_single_video(monkeypatch):
     assert len(downloads["video"]) == 2
     # 无静态图项 → 封面走第一条实况封面直链
     assert await video.get_cover_path() == Path("/fake/live0_cover.jpg")
+
 
 async def test_slideshow_disabled_falls_back_to_images(monkeypatch):
     """开关关闭 → 回退逐张发图（旧行为）。"""
@@ -543,19 +543,34 @@ async def test_media_to_slideshow_image_plus_live_video(tmp_path):
     vid = tmp_path / "live.mp4"
     await exec_ffmpeg_cmd(
         [
-            "ffmpeg", "-y", "-v", "error",
-            "-f", "lavfi", "-i", "color=c=green:size=320x240:rate=30",
-            "-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(vid),
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=green:size=320x240:rate=30",
+            "-t",
+            "3",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(vid),
         ]
     )
     bgm = tmp_path / "bgm.wav"
-    await exec_ffmpeg_cmd(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=14", str(bgm)])
+    await exec_ffmpeg_cmd(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=14", str(bgm)]
+    )
 
     out = tmp_path / "mixedav.mp4"
     await media_to_slideshow([(img, "image"), (vid, "video")], bgm, out, per_image=5.0)
 
     duration = await probe_media_duration(out)
-    assert duration is not None and abs(duration - 14) < 1.0, f"总长应=BGM 14s, 实际 {duration}"
+    assert duration is not None, f"总长应=BGM 14s, 实际 {duration}"
+    assert abs(duration - 14) < 1.0, f"总长应=BGM 14s, 实际 {duration}"
 
     # 各段中点抽帧: 2.5s 红图 | 6.5s 绿色视频段 | 10.5s 第二遍红图
     from PIL import Image
@@ -567,7 +582,10 @@ async def test_media_to_slideshow_image_plus_live_video(tmp_path):
         )
         r, g, b = Image.open(frame).convert("RGB").getpixel((160, 120))
         er, eg, eb = color
-        assert abs(r - er) < 60 and abs(g - eg) < 60 and abs(b - eb) < 60, f"{t}s 应显示 {color}, 实际 ({r}, {g}, {b})"
+        # 三通道逐个断言 (PT018), 差异过大时报出实际值
+        assert abs(r - er) < 60, f"{t}s R 通道应接近 {color[0]}, 实际 ({r}, {g}, {b})"
+        assert abs(g - eg) < 60, f"{t}s G 通道应接近 {color[1]}, 实际 ({r}, {g}, {b})"
+        assert abs(b - eb) < 60, f"{t}s B 通道应接近 {color[2]}, 实际 ({r}, {g}, {b})"
 
 
 @pytest.mark.skipif(ffmpeg_missing, reason="本机无 ffmpeg/ffprobe")
@@ -618,9 +636,10 @@ async def test_media_to_slideshow_mixed_formats_all_present(tmp_path):
         assert frame.exists(), f"第 {i} 段中点抽不到帧"
         r, g, b = Image.open(frame).convert("RGB").getpixel((160, 120))
         er, eg, eb = colors[i]
-        assert abs(r - er) < 60 and abs(g - eg) < 60 and abs(b - eb) < 60, (
-            f"第 {i} 段应显示颜色 {colors[i]}, 实际 ({r}, {g}, {b})"
-        )
+        # 三通道逐个断言 (PT018), 差异过大时报出实际值
+        assert abs(r - er) < 60, f"第 {i} 段 R 通道应接近 {colors[i][0]}, 实际 ({r}, {g}, {b})"
+        assert abs(g - eg) < 60, f"第 {i} 段 G 通道应接近 {colors[i][1]}, 实际 ({r}, {g}, {b})"
+        assert abs(b - eb) < 60, f"第 {i} 段 B 通道应接近 {colors[i][2]}, 实际 ({r}, {g}, {b})"
 
 
 @pytest.mark.skipif(ffmpeg_missing, reason="本机无 ffmpeg/ffprobe")
@@ -644,7 +663,9 @@ async def test_media_to_slideshow_bgm_not_truncated(tmp_path):
     Image.new("RGB", (200, 200), "red").save(img1)
     Image.new("RGB", (200, 200), "blue").save(img2)
     bgm = tmp_path / "bgm.wav"
-    await exec_ffmpeg_cmd(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=30", str(bgm)])
+    await exec_ffmpeg_cmd(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=30", str(bgm)]
+    )
 
     out = tmp_path / "long.mp4"
     await media_to_slideshow([(img1, "image"), (img2, "image")], bgm, out, per_image=5.0)
@@ -664,9 +685,10 @@ async def test_media_to_slideshow_bgm_not_truncated(tmp_path):
         )
         r, g, b = Image.open(frame).convert("RGB").getpixel((100, 100))
         er, eg, eb = color
-        assert abs(r - er) < 60 and abs(g - eg) < 60 and abs(b - eb) < 60, (
-            f"{i * 5 + 2.5}s 应显示 {color}, 实际 ({r}, {g}, {b})"
-        )
+        # 三通道逐个断言 (PT018), 差异过大时报出实际值
+        assert abs(r - er) < 60, f"{i * 5 + 2.5}s R 通道应接近 {color[0]}, 实际 ({r}, {g}, {b})"
+        assert abs(g - eg) < 60, f"{i * 5 + 2.5}s G 通道应接近 {color[1]}, 实际 ({r}, {g}, {b})"
+        assert abs(b - eb) < 60, f"{i * 5 + 2.5}s B 通道应接近 {color[2]}, 实际 ({r}, {g}, {b})"
 
 
 @pytest.mark.skipif(ffmpeg_missing, reason="本机无 ffmpeg/ffprobe")
@@ -680,7 +702,9 @@ async def test_media_to_slideshow_duration_capped(tmp_path):
     img = tmp_path / "img.jpg"
     Image.new("RGB", (200, 200), "red").save(img)
     bgm = tmp_path / "bgm.wav"
-    await exec_ffmpeg_cmd(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=180", str(bgm)])
+    await exec_ffmpeg_cmd(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=180", str(bgm)]
+    )
 
     out = tmp_path / "capped.mp4"
     await media_to_slideshow([(img, "image")], bgm, out, per_image=5.0, max_duration=60.0)

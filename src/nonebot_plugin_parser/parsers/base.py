@@ -181,6 +181,11 @@ class BaseParser:
             f"type={result.content_type}, contents={len(result.contents)}, "
             f"title={result.title!r:.40}"
         )
+        # 记下最终执行的 handler keyword：短链重定向 / 跨 parser 路由都经由本方法，
+        # 调用方（结果缓存）拿入口 keyword 判不出「b23.tv 实际指向直播」。handler
+        # 内部再调 parse() 时结果已带最内层 keyword，不能被外层入口覆盖回去。
+        if result.resolved_keyword is None:
+            result.resolved_keyword = keyword
         return result
 
     @final

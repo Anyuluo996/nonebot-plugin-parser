@@ -322,6 +322,13 @@ class ParseResult:
     仅供渲染器画卡片使用，发送流程（render_contents）不读取它，
     因此不会被当作独立图片消息发出。优先级高于 video/dynamic 的 cover。
     """
+    resolved_keyword: str | None = None
+    """最终执行的 handler keyword，由 ``BaseParser.parse()`` 写入（只写一次，最内层为准）。
+
+    入口 keyword 与最终 keyword 可以不同：短链 ``b23.tv`` 可能重定向到直播
+    ``live.bili``、``v.douyin.com`` 可能落到汽水。结果缓存据此判定短时效内容。
+    未经 ``parse()`` 的结果（测试直接构造）为 None，调用方回退入口 keyword。
+    """
 
     async def get_cover_image_path(self) -> Path | None:
         """获取渲染专用封面路径"""

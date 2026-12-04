@@ -9,10 +9,7 @@ L2 三轮全灭。接口 reflow/info 匿名直连可用（同日 线上 容器�
 import pytest
 
 # 线上真实落点（该房间 2026-11-06 16:35 已下播，reflow/info 仍返回房间信息+封面）
-REFLOW_URL = (
-    "https://webcast.amemv.com/douyin/webcast/reflow/7704962143841422080"
-    "?u_code=REDACTED&did=REDACTED"
-)
+REFLOW_URL = "https://webcast.amemv.com/douyin/webcast/reflow/7704962143841422080?u_code=REDACTED&did=REDACTED"
 
 # 网页端数字房间号形态
 LIVE_WEB_URL = "https://live.douyin.com/745964462470"

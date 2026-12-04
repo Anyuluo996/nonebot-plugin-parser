@@ -61,13 +61,15 @@ class MockMatcher:
 
 def build_group_message_event(raw_message: str, *, self_id: int = 10002, user_id: int = 10001, group_id: int = 10003):
     """构造用于 matcher 测试的 OneBot 群消息事件"""
-    from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegment
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment, GroupMessageEvent
     from nonebot.adapters.onebot.v11.event import Sender
 
-    message = Message([
-        MessageSegment.at(self_id),
-        MessageSegment.text(f" {raw_message}"),
-    ])
+    message = Message(
+        [
+            MessageSegment.at(self_id),
+            MessageSegment.text(f" {raw_message}"),
+        ]
+    )
     return GroupMessageEvent(
         time=0,
         self_id=self_id,
@@ -243,8 +245,8 @@ class TestPlatformEnum:
 
     def test_all_platforms(self):
         """测试枚举平台与解析器注册表一一对应"""
-        from nonebot_plugin_parser.constants import PlatformEnum
         from nonebot_plugin_parser.parsers import PARSERS
+        from nonebot_plugin_parser.constants import PlatformEnum
 
         enum_values = {p.value for p in PlatformEnum}
         registered = set(PARSERS)
@@ -310,8 +312,9 @@ class TestPlatformCommandHandler:
 
     def test_platform_control_handlers_use_message_command_arg_signature(self):
         """测试平台控制 handler 使用可注入的 Message 参数声明"""
-        from nonebot.adapters import Message
         from nonebot.params import CommandArg
+        from nonebot.adapters import Message
+
         import nonebot_plugin_parser.matchers.filter as filter_module
 
         enable_args = inspect.signature(filter_module.enable_parser).parameters["args"]
@@ -326,8 +329,9 @@ class TestPlatformCommandHandler:
     @pytest.mark.asyncio
     async def test_enable_parser_handler_removes_empty_group_key(self, monkeypatch):
         """测试开启最后一个被禁用平台时会清理残留状态"""
-        import nonebot_plugin_parser.matchers.filter as filter_module
         from nonebot.exception import FinishedException
+
+        import nonebot_plugin_parser.matchers.filter as filter_module
 
         MockSession, _, _, _ = get_mock_session()
         session = MockSession("QQ", "group_test", is_private=False)
@@ -345,8 +349,9 @@ class TestPlatformCommandHandler:
     @pytest.mark.asyncio
     async def test_disable_parser_handler_accepts_real_message_command_arg(self, monkeypatch):
         """测试 disable_parser 可直接处理真实 OneBot Message 参数"""
-        from nonebot.adapters.onebot.v11 import Message
         from nonebot.exception import FinishedException
+        from nonebot.adapters.onebot.v11 import Message
+
         import nonebot_plugin_parser.matchers.filter as filter_module
 
         MockSession, _, _, _ = get_mock_session()

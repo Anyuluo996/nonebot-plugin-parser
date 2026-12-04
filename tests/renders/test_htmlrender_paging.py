@@ -182,7 +182,7 @@ def test_estimate_item_height_counts_newlines():
 
     回归：旧模型 len(item)/_CHARS_PER_LINE 把整篇多行正文算成一两行。
     """
-    from nonebot_plugin_parser.renders.htmlrender import HtmlRenderer, _CHARS_PER_LINE, _LINE_HEIGHT_PX
+    from nonebot_plugin_parser.renders.htmlrender import _CHARS_PER_LINE, _LINE_HEIGHT_PX, HtmlRenderer
 
     assert HtmlRenderer._estimate_item_height("a\nb") == 2 * _LINE_HEIGHT_PX + 4, "两个换行段落应算 2 行"
     assert HtmlRenderer._estimate_item_height("a\n\nb") == 3 * _LINE_HEIGHT_PX + 4, "空行也占 1 行"
@@ -282,7 +282,8 @@ async def test_repost_rendered_as_separate_last_page(monkeypatch):
     assert repost_pages[0] is rendered[-1], "引用转发页应是最后一页"
     assert repost_pages[0].graphics == [], "引用转发独立成页（graphics 为空）"
     assert all(r.repost is None for r in rendered[:-1]), "前面的页不应重复画 repost"
-    assert "1/" in (rendered[0].title or "") and f"{len(rendered)}/{len(rendered)}" in (rendered[-1].title or "")
+    assert "1/" in (rendered[0].title or "")
+    assert f"{len(rendered)}/{len(rendered)}" in (rendered[-1].title or "")
 
 
 if __name__ == "__main__":

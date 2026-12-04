@@ -81,10 +81,14 @@ async def close_downloader():
 
 @scheduler.scheduled_job("cron", hour=1, minute=0, id="parser-clean-local-cache")
 async def clean_plugin_cache():
+    # 先清结果缓存再删文件。顺序反了会有一个窗口：缓存里的 ParseResult 仍引用
+    # 已被删除的渲染图/本体，命中的请求拿到 ENOENT。放最前面且不进下面的
+    # try —— 它不依赖文件删除结果，是每天一次的兜底清理。
+    clear_result_cache()
     try:
         # mtime 宽限：跳过最近 10 分钟内修改的文件 —— 可能是正在写入的 .part
         # 临时文件或正在发送的缓存，误删会让进行中的下载/发送拿到 ENOENT；
-        # 这类文件留给下一轮（job 每小时跑）即可
+        # 这类文件留给下一轮（job 每天 01:00 跑一次）即可
         grace_seconds = 600
         now = time.time()
         files = []
@@ -106,9 +110,6 @@ async def clean_plugin_cache():
         logger.success(f"Successfully cleaned {len(files) - len(failed)} cache files")
     except Exception:
         logger.exception("Error while cleaning cache files")
-
-    # 资源清理完毕后，清理 result 缓存
-    clear_result_cache()
 
 
 def _setup_failure_retry_job() -> None:

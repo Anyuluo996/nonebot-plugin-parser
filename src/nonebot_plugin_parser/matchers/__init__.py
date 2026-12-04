@@ -44,9 +44,10 @@ from ..config import gconfig, pconfig
 from ..helper import UniHelper, UniMessage
 from ..parsers import ParseResult, BilibiliParser
 from ..renders import get_renderer
-from ..exception import TipException
+from ..exception import TipException, IgnoreException
 from ..parse_retry import parse_with_retry
 from ..failure_store import record_failure
+from ..failure_reporter import extract_report_url
 
 if TYPE_CHECKING:
     # F10 后 parsers 顶层导出的各 XxxParser 类型是 type[BaseParser] | None（导入隔离
@@ -108,6 +109,10 @@ _MAX_FALLBACK_NODES = 20
 # 单节点消息发送失败后的重试等待秒数（权衡说明见 _send_parse_result）
 _SEND_RETRY_DELAY = 3.0
 
+# bm / ym 命令里音频被下载层跳过时的用户提示。下载层用 IgnoreException 表示
+# 「超过大小上限 / 源文件为空」——渲染层会静默跳过该媒体，但命令场景没有渲染层兜底
+_AUDIO_SKIPPED_TIP = "音频超过大小限制或源文件为空，已取消下载"
+
 
 def _get_cached_result(cache_key: str) -> ParseResult | None:
     result = _RESULT_CACHE.get(cache_key)
@@ -129,7 +134,15 @@ def _get_cached_result(cache_key: str) -> ParseResult | None:
         return None
 
 
-def _cache_result(cache_key: str, result: ParseResult) -> None:
+def _resolved_keyword(result: ParseResult, entry_keyword: str) -> str:
+    """结果最终执行的 handler keyword；未经 ``BaseParser.parse()`` 的对象回退入口 keyword。"""
+    return getattr(result, "resolved_keyword", None) or entry_keyword
+
+
+def _cache_result(cache_key: str, result: ParseResult, keyword: str | None = None) -> None:
+    if keyword is not None and pconfig.skip_result_cache(keyword):
+        logger.debug(f"短时效内容，跳过结果缓存: {keyword} {cache_key[:80]}")
+        return
     if not result.is_cache_valid():
         logger.debug(f"跳过缓存运行态结果: {cache_key}")
         return
@@ -268,7 +281,11 @@ async def parser_handler(
     try:
         # 4. 获取缓存结果
         cache_key = sr.searched.group(0)
-        result = _get_cached_result(cache_key)
+        # 短时效内容（直播等）不读缓存：重放首帧卡片比回源解析更糟。入口 keyword 命中
+        # 即跳过，顺带省掉一次跨机缓存探测；写入侧另按最终 handler keyword 判定
+        # （b23 短链可能指向直播，入口 keyword 看不出来）。
+        skip_cache = pconfig.skip_result_cache(sr.keyword)
+        result = None if skip_cache else _get_cached_result(cache_key)
 
         if result is None:
             # 5. 执行解析（parse_with_retry 内含：顶层超时兜底 + 解析层即时重试）
@@ -295,12 +312,13 @@ async def parser_handler(
             # try_replay 内部全吞异常返回 None，这里再兜一层 import/调用异常，
             # 与 record_chat_* 同一原则：缓存永不影响聊天链路。
             replay: list[UniMessage[Any]] | None = None
-            try:
-                from .rcache_link import try_replay
+            if not skip_cache:
+                try:
+                    from .rcache_link import try_replay
 
-                replay = await try_replay(cache_key, chat_task_id)
-            except Exception:
-                logger.opt(exception=True).debug("结果缓存重放探测失败（不影响聊天链路）")
+                    replay = await try_replay(cache_key, chat_task_id)
+                except Exception:
+                    logger.opt(exception=True).debug("结果缓存重放探测失败（不影响聊天链路）")
             if replay is not None:
                 sent_flag: list[bool] = []
                 try:
@@ -314,7 +332,12 @@ async def parser_handler(
                             f"缓存重放发送失败(已部分发出) [{parser.platform.display_name}]: "
                             f"{cache_key[:80]} - {send_err!r}"
                         )
-                        record_failure(url=cache_key, platform=parser.platform.name, error=send_error_msg)
+                        record_failure(
+                            url=cache_key,
+                            platform=parser.platform.name,
+                            error=send_error_msg,
+                            report_url=extract_report_url(sr.searched),
+                        )
                         from ..api.chat import record_chat_result
 
                         await record_chat_result(chat_task_id, ok=False, error_kind="send_error", error=send_error_msg)
@@ -364,6 +387,7 @@ async def parser_handler(
                 url=sr.searched.group(0),
                 platform=parser.platform.name,
                 error=send_error_msg,
+                report_url=extract_report_url(sr.searched),
             )
             from ..api.chat import record_chat_result
 
@@ -371,8 +395,8 @@ async def parser_handler(
             await safe_reaction(event, "fail")
             return
 
-        # 7. 缓存解析结果
-        _cache_result(cache_key, result)
+        # 7. 缓存解析结果（直播等短时效内容按最终 handler keyword 跳过）
+        _cache_result(cache_key, result, keyword=_resolved_keyword(result, sr.keyword))
 
         # 8. 聊天任务置成功 + 添加"完成"表情
         from ..api.chat import record_chat_result
@@ -386,7 +410,7 @@ async def parser_handler(
         try:
             from .rcache_link import seed_from_result
 
-            await seed_from_result(result, cache_key, sr.keyword, chat_task_id)
+            await seed_from_result(result, cache_key, _resolved_keyword(result, sr.keyword), chat_task_id)
         except Exception:
             logger.opt(exception=True).debug("种结果缓存失败（不影响聊天链路）")
 
@@ -399,6 +423,19 @@ async def parser_handler(
             await UniMessage(e.message).send()
         except Exception:
             logger.exception("发送 TipException 提示失败")
+        await safe_reaction(event, "done")
+    except IgnoreException as e:
+        # 语义性结果（歌曲不存在 / R18 未开启 / 平台未配置 / 时长超限）：解析器把给用户
+        # 看的文案放在异常里，与 TipException 同待遇 —— 发消息 + done 表情。不记
+        # failure_store（重试无意义），不冒泡成 ERROR。此前它落进下面的通用 except：
+        # 用户只收到 ❌，还被当成故障进了 L2 重试队列。
+        from ..api.chat import record_chat_result
+
+        await record_chat_result(chat_task_id, ok=False, error_kind="ignore", error=e.message)
+        try:
+            await UniMessage(e.message).send()
+        except Exception:
+            logger.exception("发送 IgnoreException 提示失败")
         await safe_reaction(event, "done")
     except Exception as e:
         # 解析失败：记录到日志层（原仅存 failure_store，日志层完全不可见）
@@ -417,6 +454,7 @@ async def parser_handler(
             url=sr.searched.group(0),
             platform=parser.platform.name,
             error=error_msg,
+            report_url=extract_report_url(sr.searched),
         )
         # 聊天任务记录失败原因（error 保留异常详情，供维护者按链接排查）
         from ..api.chat import record_chat_result
@@ -461,12 +499,16 @@ async def _(message: Message = CommandArg()):
     if not audio_url:
         await UniMessage("未找到可下载的音频").finish()
 
-    audio_path = await parser.downloader.download_audio(
-        audio_url,
-        audio_name=f"{bvid}-{page_idx}.mp3",
-        ext_headers=parser.headers,
-        backup_urls=audio_backups,
-    )
+    try:
+        audio_path = await parser.downloader.download_audio(
+            audio_url,
+            audio_name=f"{bvid}-{page_idx}.mp3",
+            ext_headers=parser.headers,
+            backup_urls=audio_backups,
+        )
+    except IgnoreException:
+        await UniMessage(_AUDIO_SKIPPED_TIP).send()
+        return
     await UniMessage(await UniHelper.record_seg(audio_path)).send()
 
     if pconfig.need_upload:
@@ -502,7 +544,11 @@ if YTDLP_DOWNLOADER is not None:
 
         url = matched.group(0)
 
-        audio_path = await YTDLP_DOWNLOADER.download_audio(url)
+        try:
+            audio_path = await YTDLP_DOWNLOADER.download_audio(url)
+        except IgnoreException:
+            await UniMessage(_AUDIO_SKIPPED_TIP).send()
+            return
         await UniMessage(await UniHelper.record_seg(audio_path)).send()
 
         if pconfig.need_upload:

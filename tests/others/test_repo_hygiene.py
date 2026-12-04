@@ -102,9 +102,10 @@ def test_no_stdlib_logging_in_src():
 
 
 # ---------------------------------------------------------------- 调试脚本纪律
-# tests/ 根目录的历史调试脚本(AGENTS.md: 已存在的不清理, 但不得新增)
+# tests/ 根目录仅允许下列历史调试脚本(AGENTS.md: 已存在的不清理, 但不得新增)。
+# F17 已把其中 6 个纯单元测试迁入 tests/others/, 白名单相应收缩 —— 此清单冻结,
+# 任何新增根目录测试脚本都会让 test_tests_root_no_new_test_scripts 变红。
 _ROOT_TEST_SCRIPTS_WHITELIST = {
-    "test_auth.py",
     "test_b23_short_link.py",
     "test_bilibili_api.py",
     "test_bilibili_api_direct.py",
@@ -114,12 +115,7 @@ _ROOT_TEST_SCRIPTS_WHITELIST = {
     "test_bilibili_stability.py",
     "test_complete_pipeline.py",
     "test_conversion_render.py",
-    "test_force_parse.py",
-    "test_force_parse_simple.py",
     "test_pipeline_fixed.py",
-    "test_platform_command_args.py",
-    "test_platform_command_integration.py",
-    "test_platform_control.py",
     "test_real_render.py",
     "test_twitter_gif_detection.py",
     "test_twitter_gif_real.py",
@@ -132,8 +128,7 @@ def test_tests_root_no_new_test_scripts():
     actual = {p.name for p in (REPO_ROOT / "tests").glob("test_*.py")}
     unexpected = actual - _ROOT_TEST_SCRIPTS_WHITELIST
     assert not unexpected, (
-        f"tests/ 根目录出现新的 test_*.py(CI 不收集): {sorted(unexpected)}; "
-        "正式测试请放 tests/others|parsers|renders/"
+        f"tests/ 根目录出现新的 test_*.py(CI 不收集): {sorted(unexpected)}; 正式测试请放 tests/others|parsers|renders/"
     )
 
 

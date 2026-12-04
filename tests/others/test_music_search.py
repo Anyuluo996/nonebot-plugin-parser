@@ -141,15 +141,19 @@ async def test_aggregate_search_single_failure_fallback():
     parser = MagicMock()
     netease_items = [SearchItem("netease", "1", "歌A", "周杰伦")]  # type: ignore[arg-type]
     kugou_items = [SearchItem("kugou", "h1", "歌B", "周杰伦")]  # type: ignore[arg-type]
-    with patch(
-        "nonebot_plugin_parser.music_search.search_netease",
-        new=AsyncMock(return_value=netease_items),
-    ), patch(
-        "nonebot_plugin_parser.music_search.search_qqmusic",
-        new=AsyncMock(side_effect=RuntimeError("qq down")),
-    ), patch(
-        "nonebot_plugin_parser.music_search.search_kugou",
-        new=AsyncMock(return_value=kugou_items),
+    with (
+        patch(
+            "nonebot_plugin_parser.music_search.search_netease",
+            new=AsyncMock(return_value=netease_items),
+        ),
+        patch(
+            "nonebot_plugin_parser.music_search.search_qqmusic",
+            new=AsyncMock(side_effect=RuntimeError("qq down")),
+        ),
+        patch(
+            "nonebot_plugin_parser.music_search.search_kugou",
+            new=AsyncMock(return_value=kugou_items),
+        ),
     ):
         merged = await aggregate_search(parser, "kw", ["netease", "qqmusic", "kugou"])
     # QQ 失败静默, 网易云 + 酷狗 2 条都在
@@ -166,15 +170,19 @@ async def test_aggregate_search_all_fail_empty():
     from nonebot_plugin_parser.music_search import aggregate_search
 
     parser = MagicMock()
-    with patch(
-        "nonebot_plugin_parser.music_search.search_netease",
-        new=AsyncMock(side_effect=RuntimeError("x")),
-    ), patch(
-        "nonebot_plugin_parser.music_search.search_qqmusic",
-        new=AsyncMock(return_value=[]),
-    ), patch(
-        "nonebot_plugin_parser.music_search.search_kugou",
-        new=AsyncMock(return_value=[]),
+    with (
+        patch(
+            "nonebot_plugin_parser.music_search.search_netease",
+            new=AsyncMock(side_effect=RuntimeError("x")),
+        ),
+        patch(
+            "nonebot_plugin_parser.music_search.search_qqmusic",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch(
+            "nonebot_plugin_parser.music_search.search_kugou",
+            new=AsyncMock(return_value=[]),
+        ),
     ):
         merged = await aggregate_search(parser, "kw", ["netease", "qqmusic", "kugou"])
     assert merged == []
@@ -193,9 +201,11 @@ async def test_aggregate_search_all_three_services_present_no_truncation():
     netease = [SearchItem("netease", f"n{i}", f"歌{i}", "a") for i in range(5)]  # type: ignore[arg-type]
     qq = [SearchItem("qqmusic", f"q{i}", f"Q{i}", "b") for i in range(5)]  # type: ignore[arg-type]
     kugou = [SearchItem("kugou", f"k{i}", f"K{i}", "c") for i in range(5)]  # type: ignore[arg-type]
-    with patch("nonebot_plugin_parser.music_search.search_netease", new=AsyncMock(return_value=netease)), patch(
-        "nonebot_plugin_parser.music_search.search_qqmusic", new=AsyncMock(return_value=qq)
-    ), patch("nonebot_plugin_parser.music_search.search_kugou", new=AsyncMock(return_value=kugou)):
+    with (
+        patch("nonebot_plugin_parser.music_search.search_netease", new=AsyncMock(return_value=netease)),
+        patch("nonebot_plugin_parser.music_search.search_qqmusic", new=AsyncMock(return_value=qq)),
+        patch("nonebot_plugin_parser.music_search.search_kugou", new=AsyncMock(return_value=kugou)),
+    ):
         merged = await aggregate_search(parser, "kw", ["netease", "qqmusic", "kugou"])
 
     # 3 × 5 = 15 条全部展示, 不截断
@@ -234,19 +244,22 @@ async def test_aggregate_search_dedup():
 
     parser = MagicMock()
     dup = [SearchItem("netease", "1", "同名歌", "a")]  # type: ignore[arg-type]
-    with patch(
-        "nonebot_plugin_parser.music_search.search_netease",
-        new=AsyncMock(return_value=dup),
-    ), patch(
-        "nonebot_plugin_parser.music_search.search_qqmusic",
-        new=AsyncMock(return_value=[]),
-    ), patch(
-        "nonebot_plugin_parser.music_search.search_kugou",
-        new=AsyncMock(return_value=dup),  # 同样的 netease 项(模拟边界)
+    with (
+        patch(
+            "nonebot_plugin_parser.music_search.search_netease",
+            new=AsyncMock(return_value=dup),
+        ),
+        patch(
+            "nonebot_plugin_parser.music_search.search_qqmusic",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch(
+            "nonebot_plugin_parser.music_search.search_kugou",
+            new=AsyncMock(return_value=dup),  # 同样的 netease 项(模拟边界)
+        ),
     ):
         merged = await aggregate_search(parser, "kw", ["netease", "qqmusic", "kugou"])
     assert len(merged) == 1
-
 
 
 def test_search_item_display():

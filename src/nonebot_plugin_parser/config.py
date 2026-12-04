@@ -216,6 +216,11 @@ class Config(BaseModel):
     """
     parser_parse_retry_delay: float = Field(default=1.0, ge=0.0)
     """解析重试基础间隔（秒），按失败次数指数退避：1x → 2x → 4x；0 表示不等待"""
+    parser_parse_coalesce: bool = True
+    """同链接并发请求合并（默认开）。同一 (链接, 会话画像) 已有请求在解析时，
+    后到者等待其完成后按缓存命中处理，不再各自回源 —— 结果缓存要等到首条消息
+    发送完才写入，窗口内的并发请求原本会各自完整解析并请求上游（-352/空 body
+    这类风控的触发形态）。置 false 恢复各自并行解析的旧行为。"""
     parser_append_url: bool = False
     """是否在解析结果中附加原始URL"""
     parser_reaction_enabled: bool = True
@@ -765,6 +770,11 @@ class Config(BaseModel):
     def rcache_shared_secret(self) -> str:
         """跨机共享密钥"""
         return self.parser_rcache_shared_secret.strip()
+
+    @property
+    def parse_coalesce(self) -> bool:
+        """同链接并发请求合并开关"""
+        return self.parser_parse_coalesce
 
     @property
     def rcache_skip_keywords(self) -> list[str]:

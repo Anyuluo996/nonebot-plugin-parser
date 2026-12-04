@@ -401,7 +401,8 @@ parser_api_max_concurrent=3
 # 任务记录保留时长（秒）；queued/running 按创建时间、终态按结束时间过期，
 # 过期任务连同媒体转存文件一并清理
 parser_api_task_ttl=3600
-# 媒体转存目录总配额（MB），预留-提交-回滚计数，超限任务置失败并清理部分转存
+# 媒体转存目录总配额（MB），预留-提交-回滚计数（按去重后的 inode 计费：
+# 跨机缓存命中的硬链复用不重复计费），超限任务置失败并清理部分转存
 parser_api_media_quota_mb=2048
 # 媒体 URL 签名有效期（秒）；签名每次 GET 任务时现签，晚取晚发不过期
 parser_api_media_sig_ttl=3600
@@ -424,6 +425,10 @@ parser_rcache_peer_map={}
 parser_rcache_ttl=86400
 # 不参与缓存的 handler keyword（精确匹配，默认直播类短时效内容）
 parser_rcache_skip_keywords=["live.bili", "live.douyin"]
+
+# [可选] 同链接并发请求合并（默认开）：同一 (链接, 会话画像) 已有请求在解析时，
+# 后到者等待其完成后按缓存命中处理，不再各自回源请求上游。置 false 恢复并行解析
+parser_parse_coalesce=True
 ```
 
 </details>
@@ -496,7 +501,7 @@ parser_rcache_skip_keywords=["live.bili", "live.douyin"]
 | 命令 | 权限 | 范围 | 说明 |
 | --- | --- | --- | --- |
 | `par查看缓存 [关键词]` | SUPERUSER | 任意 | 列出缓存条目(最近优先,最多 15 条);关键词按 url/标题/平台子串过滤 |
-| `par删除缓存 <链接>` | SUPERUSER | 任意 | 按链接精确删除该条目 |
+| `par删除缓存 <链接>` | SUPERUSER | 任意 | 按链接精确删除该条目(仅默认画像; 群开关/抖音图文模式等非默认画像条目用关键词或「全部」) |
 | `par删除缓存 <序号>` | SUPERUSER | 任意 | 按「查看缓存」列表序号删除 |
 | `par删除缓存 <关键词>` | SUPERUSER | 任意 | 按 url/标题/平台子串删除全部命中 |
 | `par删除缓存 全部` | SUPERUSER | 任意 | 清空当前配置指纹下所有缓存条目 |

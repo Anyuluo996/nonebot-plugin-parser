@@ -126,7 +126,8 @@ async def submit_task(url: str) -> tuple[dict, bool]:
                 return row, True
         except Exception:
             logger.warning("api 任务缓存复用建行失败，回滚后走原解析", exc_info=True)
-        await media.remove_task_dir(task_id, staged_bytes)
+        # F05：释放量以目录内实际文件为准（按 inode 递减），不再依赖 staged_bytes
+        await media.remove_task_dir(task_id)
         # 换新 task_id 走原解析（防建行部分成功后主键冲突）
         task_id = secrets.token_urlsafe(16)
 
@@ -166,7 +167,7 @@ async def _run(task_id: str, url_norm: str, parser: "BaseParser", keyword: str, 
             payload, staged, staged_bytes, degraded = await serialize.build_result(result, task_id)
             if not await store.set_result(task_id, payload, staged, staged_bytes):
                 # 行已被 DELETE 删掉（或已被清理 job 处理）：清掉本轮已转存的文件
-                await media.remove_task_dir(task_id, staged_bytes)
+                await media.remove_task_dir(task_id)
                 logger.debug(f"api 任务结果写入时行已不存在（已取消/清理）: task={task_id[:8]}…")
             else:
                 logger.info(

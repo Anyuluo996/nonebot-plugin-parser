@@ -196,8 +196,15 @@ def url_key(url_norm: str) -> str:
     return hashlib.sha256(url_norm.encode()).hexdigest()[:32]
 
 
-def make_key(url_norm: str) -> str:
-    return f"{_KEY_PREFIX}{cfg_fingerprint()}:{url_key(url_norm)}"
+def _profiled_url(url_norm: str, profile_token: str = "") -> str:
+    """键内 ``url_key`` 的输入：默认画像保持原 URL（存量键格式不变），非默认
+    画像把会话画像 token 拼进去 —— 同一链接在不同群级设置下产物不同，不得互踩。
+    """
+    return f"{url_norm}|{profile_token}" if profile_token else url_norm
+
+
+def make_key(url_norm: str, profile_token: str = "") -> str:
+    return f"{_KEY_PREFIX}{cfg_fingerprint()}:{url_key(_profiled_url(url_norm, profile_token))}"
 
 
 def eff_ttl() -> int:
@@ -435,8 +442,13 @@ async def put(
     keyword: str,
     *,
     degraded: bool = False,
+    profile_token: str = "",
 ) -> None:
-    """解析成功后写缓存。整体吞异常：缓存只是加速，不能影响主链路。"""
+    """解析成功后写缓存。整体吞异常：缓存只是加速，不能影响主链路。
+
+    ``profile_token``：会话画像 token（默认空 = 默认画像）；API 路径恒为默认，
+    聊天链路经 ``seed_from_result`` 透传非默认画像。
+    """
     client = _get_client()
     if client is None or _breaker_active():
         return
@@ -453,7 +465,7 @@ async def put(
         "host": pconfig.rcache_instance_id,
         "origin_task_id": origin_task_id,
         "platform": "",
-        "url_key": url_key(url_norm),
+        "url_key": url_key(_profiled_url(url_norm, profile_token)),
         "cfg_fp": cfg_fingerprint(),
         "created_at": int(time.time()),
         "payload": payload,
@@ -469,7 +481,7 @@ async def put(
         metrics["miss"] += 1
         return
     try:
-        await _redis_op(lambda: client.set(make_key(url_norm), blob, ex=eff_ttl()))
+        await _redis_op(lambda: client.set(make_key(url_norm, profile_token), blob, ex=eff_ttl()))
     except _RedisDown:
         return
     except Exception:
@@ -479,12 +491,15 @@ async def put(
 # ── 读取与复用 ───────────────────────────────────────────────────────
 
 
-async def get(url_norm: str, new_task_id: str) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
+async def get(
+    url_norm: str, new_task_id: str, profile_token: str = ""
+) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
     """查询并落地缓存条目，返回 ``(payload, staged_files, staged_bytes)``。
 
     媒体文件已物化到本机 ``api_media/{new_task_id}/``（本机硬链复用或跨机
     拉取），占位符文件名保持不变——载荷可零改写写入新任务行。任何环节
-    失败返回 None（未命中），调用方走原解析。
+    失败返回 None（未命中），调用方走原解析。``profile_token``：会话画像
+    token（默认空 = 默认画像），与 ``put`` 同源，画像不同互不命中。
     """
     client = _get_client()
     if client is None:
@@ -492,7 +507,7 @@ async def get(url_norm: str, new_task_id: str) -> tuple[dict[str, Any], list[dic
     if _breaker_active():
         metrics["skip_breaker"] += 1
         return None
-    key = make_key(url_norm)
+    key = make_key(url_norm, profile_token)
     try:
         blob = await _redis_op(lambda: client.get(key))
     except _RedisDown:
@@ -516,7 +531,7 @@ async def get(url_norm: str, new_task_id: str) -> tuple[dict[str, Any], list[dic
         await _delete_quiet(client, key)
         metrics["miss"] += 1
         return None
-    uk = url_key(url_norm)
+    uk = url_key(_profiled_url(url_norm, profile_token))
     # 版本/配置指纹不匹配（升级期新版本条目、异配置主机写入）：未命中**不删键**，
     # 与验签失败同一待遇——否则旧版本滚动升级期间会互删新条目
     if entry.get("v") != _SCHEMA_VERSION or entry.get("cfg_fp") != cfg_fingerprint():
@@ -540,7 +555,7 @@ async def get(url_norm: str, new_task_id: str) -> tuple[dict[str, Any], list[dic
         # 对端不在 peer_map（配置不全或 local-only 模式）：未命中不删键
         metrics["miss"] += 1
         return None
-    return await _pull_peer(entry, peer_base, dest_dir, client, key, url_norm, new_task_id, bytes(blob))
+    return await _pull_peer(entry, peer_base, dest_dir, client, key, url_norm, new_task_id, bytes(blob), profile_token)
 
 
 async def _delete_quiet(client: Any, key: str) -> None:
@@ -592,6 +607,7 @@ async def _pull_peer(
     url_norm: str,
     new_task_id: str,
     orig_blob: bytes,
+    profile_token: str = "",
 ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
     """对端条目：经对端媒体端点把文件拉回本机再交付。
 
@@ -604,7 +620,7 @@ async def _pull_peer(
     """
     try:
         return await asyncio.wait_for(
-            _do_pull(entry, peer_base, dest_dir, client, key, url_norm, new_task_id, orig_blob),
+            _do_pull(entry, peer_base, dest_dir, client, key, url_norm, new_task_id, orig_blob, profile_token),
             _PULL_DEADLINE,
         )
     except asyncio.TimeoutError:
@@ -633,6 +649,7 @@ async def _do_pull(
     url_norm: str,
     new_task_id: str,
     orig_blob: bytes,
+    profile_token: str = "",
 ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
     async with _pull_sem:
         # 闸门内重读：并发首个请求可能已回写为本机条目
@@ -648,7 +665,7 @@ async def _do_pull(
                 fresh = None
             if (
                 fresh is not None
-                and _validate_entry(fresh, url_key(url_norm))
+                and _validate_entry(fresh, url_key(_profiled_url(url_norm, profile_token)))
                 and fresh["host"] == pconfig.rcache_instance_id
                 and fresh["origin_task_id"] != new_task_id
             ):

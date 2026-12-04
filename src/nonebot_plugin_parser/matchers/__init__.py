@@ -41,6 +41,7 @@ from ..renders import get_renderer
 from ..exception import TipException, ParseException, IgnoreException
 from ..parse_retry import parse_with_retry
 from ..failure_store import record_failure
+from ..session_profile import session_profile
 from ..failure_reporter import extract_report_url
 
 
@@ -100,8 +101,15 @@ def register_parser_matcher():
     matcher.append_handler(parser_handler)
 
 
-# 缓存结果
-_RESULT_CACHE = LimitedSizeDict[str, ParseResult](max_size=50)
+# 缓存结果。键 = (命中串, 会话画像)：同一链接在默认群与「关了某平台 / 开了抖音
+# 图文逐项发送」的群里产物与策略不同，不得互踩；私聊 / API / 无群级定制的群
+# 归一为默认画像 ()，共享同一键（session_profile 模块注释）。
+_RESULT_CACHE = LimitedSizeDict[tuple[str, tuple], ParseResult](max_size=50)
+
+# 同链接并发合并（F04）：键与 _RESULT_CACHE 同源 (命中串, 会话画像)，
+# 值为领头协程的结算 future —— None 表示结果不可缓存，跟随者转而自行解析。
+# 条目在领头结算时摘除，异常路径由 parser_handler 的 finally 兜底，绝不悬挂跟随者。
+_INFLIGHT: dict[tuple[str, tuple], "asyncio.Future[ParseResult | None]"] = {}
 
 
 async def safe_reaction(event: object, emoji: str) -> None:
@@ -130,12 +138,12 @@ _SEND_RETRY_DELAY = 3.0
 _AUDIO_SKIPPED_TIP = "音频超过大小限制或源文件为空，已取消下载"
 
 
-def _get_cached_result(cache_key: str) -> ParseResult | None:
+def _get_cached_result(cache_key: tuple[str, tuple]) -> ParseResult | None:
     result = _RESULT_CACHE.get(cache_key)
     if result is None:
         return None
     if not result.is_cache_valid():
-        logger.debug(f"缓存失效，移除结果: {cache_key}")
+        logger.debug(f"缓存失效，移除结果: {cache_key[0]}")
         _RESULT_CACHE.pop(cache_key, None)
         return None
     # NOTE: deepcopy 在 is_cache_valid 通过后执行, 之间存在 TOCTOU 窗口
@@ -145,7 +153,7 @@ def _get_cached_result(cache_key: str) -> ParseResult | None:
         return deepcopy(result)
     except (TypeError, RecursionError) as e:
         # 缓存项异常（残留 Task 等）时按未命中处理，避免一条坏缓存打死该链接
-        logger.warning(f"缓存深拷贝失败, 移除该缓存: {cache_key[:80]} - {e!r}")
+        logger.warning(f"缓存深拷贝失败, 移除该缓存: {cache_key[0][:80]} - {e!r}")
         _RESULT_CACHE.pop(cache_key, None)
         return None
 
@@ -155,21 +163,69 @@ def _resolved_keyword(result: ParseResult, entry_keyword: str) -> str:
     return getattr(result, "resolved_keyword", None) or entry_keyword
 
 
-def _cache_result(cache_key: str, result: ParseResult, keyword: str | None = None) -> None:
+def _cache_result(cache_key: tuple[str, tuple], result: ParseResult, keyword: str | None = None) -> ParseResult | None:
+    """写入本地结果缓存，返回实际存入的快照；None 表示未写（短时效 / 运行态 /
+    深拷贝失败）。返回值供 F04 领头结算跟随者 future：快照非 None 才放行跟随者。"""
     if keyword is not None and pconfig.skip_result_cache(keyword):
-        logger.debug(f"短时效内容，跳过结果缓存: {keyword} {cache_key[:80]}")
-        return
+        logger.debug(f"短时效内容，跳过结果缓存: {keyword} {cache_key[0][:80]}")
+        return None
     if not result.is_cache_valid():
-        logger.debug(f"跳过缓存运行态结果: {cache_key}")
-        return
+        logger.debug(f"跳过缓存运行态结果: {cache_key[0]}")
+        return None
     try:
         snapshot = deepcopy(result)
     except (TypeError, RecursionError) as e:
         # 兜底：结果里若残留未落库的 Task（is_cache_valid 漏判的路径），deepcopy 会抛
         # TypeError。缓存只是加速手段，不能让它把「已成功发送」翻成「解析失败」。
-        logger.warning(f"跳过缓存(深拷贝失败): {cache_key[:80]} - {e!r}")
-        return
+        logger.warning(f"跳过缓存(深拷贝失败): {cache_key[0][:80]} - {e!r}")
+        return None
     _RESULT_CACHE[cache_key] = snapshot
+    return snapshot
+
+
+async def _await_inflight(cache_key: tuple[str, tuple]) -> ParseResult | None:
+    """同键已有请求在处理：等它放行，返回其可缓存快照的深拷贝；无在途请求返回 None。
+
+    ``asyncio.shield`` 包住等待：跟随者被取消只断开自己的等待，不影响领头结算
+    （不变量 1）。深拷贝保证跟随者之间、与领头缓存条目互不共享 ``ParseResult``
+    （不变量 2，渲染器会临时改写 contents/graphics）。
+    """
+    fut = _INFLIGHT.get(cache_key)
+    if fut is None:
+        return None
+    snapshot = await asyncio.shield(fut)
+    if snapshot is None:
+        return None
+    try:
+        return deepcopy(snapshot)
+    except (TypeError, RecursionError):
+        # 罕见：按未命中处理，跟随者自行解析（与 _get_cached_result 同一兜底姿势）
+        return None
+
+
+def _register_inflight(cache_key: tuple[str, tuple]) -> "asyncio.Future[ParseResult | None]":
+    """登记本协程为同键领头。调用前刚以 ``_await_inflight`` 确认无在途请求，
+    单线程 asyncio 下两步之间无让点；并发跟随者等完领头后重查时若撞键，
+    保守覆盖 —— 结算只摘自己的条目（:func:`_settle_inflight`），最坏退化为
+    重复解析（与现状一致），绝不悬挂等待者。"""
+    fut: asyncio.Future[ParseResult | None] = asyncio.get_running_loop().create_future()
+    _INFLIGHT[cache_key] = fut
+    return fut
+
+
+def _settle_inflight(
+    cache_key: tuple[str, tuple], fut: "asyncio.Future[ParseResult | None]", snapshot: ParseResult | None
+) -> None:
+    """领头结算：放行跟随者并摘除条目。``snapshot`` 为 ``_cache_result`` 的
+    返回值，None = 结果不可缓存（短时效 / 下载失败媒体），跟随者转而自行解析
+    （不变量 5）。异常 / 取消路径由 parser_handler 的 finally 以 None 兜底调用
+    （不变量 1）。"""
+    if fut.done():
+        return
+    if _INFLIGHT.get(cache_key) is fut:
+        # 只摘自己登记的条目：撞键覆盖的极端时序下不误摘新领头的
+        del _INFLIGHT[cache_key]
+    fut.set_result(snapshot)
 
 
 def clear_result_cache():
@@ -293,17 +349,41 @@ async def parser_handler(
     # 聊天来源任务记录（轻量方案：只记状态+失败原因，不存结果载荷）。缓存命中
     # 不记录（并非一次真实解析）。记录本身整体吞异常，永不影响聊天链路。
     chat_task_id: str | None = None
+    # F04 并发合并：本地缓存键与领头 future 同样声明在 try 之外，finally 兜底
+    # 结算时两者必已绑定（leader_fut 非 None 的前提是 local_key 已赋值）。
+    local_key: tuple[str, tuple] | None = None
+    leader_fut: "asyncio.Future[ParseResult | None] | None" = None
 
     try:
-        # 4. 获取缓存结果
+        # 4. 获取缓存结果。键 = (命中串, 会话画像)：抖音图文模式 / 群禁用平台
+        # 等会话级设置改变产物与策略，同链接不得跨画像互踩（F03b/c）；画像
+        # 归一化后私聊与默认群共享同一键。
         cache_key = sr.searched.group(0)
+        profile = session_profile(session)
+        local_key = (cache_key, profile)
         # 短时效内容（直播等）不读缓存：重放首帧卡片比回源解析更糟。入口 keyword 命中
         # 即跳过，顺带省掉一次跨机缓存探测；写入侧另按最终 handler keyword 判定
         # （b23 短链可能指向直播，入口 keyword 看不出来）。
         skip_cache = pconfig.skip_result_cache(sr.keyword)
-        result = None if skip_cache else _get_cached_result(cache_key)
+        result = None if skip_cache else _get_cached_result(local_key)
+
+        # 4.2 同链接并发合并（F04，D5 默认开）：本地缓存未命中且非短时效时，
+        # 先看是否已有同键请求在解析（画像不同不合并，不变量 3）。跟随者等
+        # 领头放行后拿深拷贝快照，按缓存命中路径处理 —— 不建聊天行、不探测
+        # 跨机重放；领头以 None 放行（失败 / 不可缓存）时跟随者落到下方原流程。
+        coalesce = not skip_cache and pconfig.parse_coalesce
+        if result is None and coalesce:
+            merged = await _await_inflight(local_key)
+            if merged is not None:
+                result = merged
+                logger.debug(f"并发合并命中: {cache_key[:60]}")
 
         if result is None:
+            if coalesce:
+                # 领头登记先于聊天行与跨机重放探测：check-then-register 之间无让点，
+                # 探测阶段到达的跟随者也能合并进来；领头若命中重放提前返回，finally
+                # 兜底以 None 放行，跟随者自行探测/解析（重放命中本就意味着无需解析）。
+                leader_fut = _register_inflight(local_key)
             # 5. 执行解析（parse_with_retry 内含：顶层超时兜底 + 解析层即时重试）
             # 顶层超时兜底防止某 parser 网络请求静默挂起导致主流程无限 await
             # （如 curl_cffi 静默忽略 httpx.Timeout）。超时走 except 分支：打 WARNING
@@ -326,13 +406,14 @@ async def parser_handler(
 
             # 4.5 跨机结果缓存命中 → 重放渲染产物直发（跳过解析+渲染，二期）。
             # try_replay 内部全吞异常返回 None，这里再兜一层 import/调用异常，
-            # 与 record_chat_* 同一原则：缓存永不影响聊天链路。
+            # 与 record_chat_* 同一原则：缓存永不影响聊天链路。画像透传拼进键，
+            # 非默认画像的群只重放同画像群种的条目（F03c：不绕过群级开关）。
             replay: list[UniMessage[Any]] | None = None
             if not skip_cache:
                 try:
                     from .rcache_link import try_replay
 
-                    replay = await try_replay(cache_key, chat_task_id)
+                    replay = await try_replay(cache_key, chat_task_id, profile)
                 except Exception:
                     logger.opt(exception=True).debug("结果缓存重放探测失败（不影响聊天链路）")
             if replay is not None:
@@ -411,8 +492,12 @@ async def parser_handler(
             await safe_reaction(event, "fail")
             return
 
-        # 7. 缓存解析结果（直播等短时效内容按最终 handler keyword 跳过）
-        _cache_result(cache_key, result, keyword=_resolved_keyword(result, sr.keyword))
+        # 7. 缓存解析结果（直播等短时效内容按最终 handler keyword 跳过）。
+        # 返回的快照用于 F04 领头放行：_cache_result 结算后立即放行跟随者
+        # （不变量 4），不等聊天记录置成功与种缓存（二者可达数百毫秒）。
+        snapshot = _cache_result(local_key, result, keyword=_resolved_keyword(result, sr.keyword))
+        if leader_fut is not None and local_key is not None:
+            _settle_inflight(local_key, leader_fut, snapshot)
 
         # 8. 聊天任务置成功 + 添加"完成"表情
         from ..api.chat import record_chat_result
@@ -422,11 +507,11 @@ async def parser_handler(
 
         # 9. 种跨机结果缓存（二期写路径）。刻意放在完成反馈**之后**（P2-3）：
         # build_result 的长图重切片 + 压缩 + Redis IO 可达数百毫秒，不能挡住
-        # 用户完成表情。整体吞异常（缓存永不影响聊天链路）。
+        # 用户完成表情。整体吞异常（缓存永不影响聊天链路）。画像透传拼进键。
         try:
             from .rcache_link import seed_from_result
 
-            await seed_from_result(result, cache_key, _resolved_keyword(result, sr.keyword), chat_task_id)
+            await seed_from_result(result, cache_key, _resolved_keyword(result, sr.keyword), chat_task_id, profile)
         except Exception:
             logger.opt(exception=True).debug("种结果缓存失败（不影响聊天链路）")
 
@@ -484,6 +569,13 @@ async def parser_handler(
         # 发生错误，添加"失败"表情
         await safe_reaction(event, "fail")
         raise
+    finally:
+        # F04 领头兜底结算（不变量 1）：Tip / Ignore / 解析异常 / 超时 / 取消 /
+        # 发送失败提前 return 等任何未经步骤 7 放行的路径，future 一律以 None
+        # 结束并摘除条目 —— 跟随者绝不悬挂，转而自行解析。步骤 7 已放行时
+        # future 已 done、条目已摘，这里是幂等空转。
+        if leader_fut is not None and local_key is not None:
+            _settle_inflight(local_key, leader_fut, None)
 
 
 @on_command("bm", priority=3, block=True, rule=auth.not_blacklisted()).handle()

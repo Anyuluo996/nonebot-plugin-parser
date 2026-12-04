@@ -91,7 +91,7 @@ async def test_failed_extra_image_invalidates_cache(tmp_path):
     clear_result_cache()
     result.extra = {}
     result.contents = []
-    _cache_result("https://example.com/x", result)
+    _cache_result(("https://example.com/x", ()), result)
     assert deepcopy(result).render_image == render_image
 
 

@@ -65,6 +65,11 @@ def _render_file(tmp_path):
     return render
 
 
+def _lkey(key: str) -> tuple:
+    """本地结果缓存键：测试会话均为私聊/默认群画像，归一为 ``()``。"""
+    return (key, ())
+
+
 def _live_search_result(text="https://live.bilibili.com/21452505", keyword="live.bili"):
     from nonebot_plugin_parser.matchers.rule import SearchResult
 
@@ -103,7 +108,7 @@ async def _handler_env(monkeypatch, tmp_path, *, parse):
         seen["replay_probes"] += 1
         return None
 
-    async def _fake_seed(result, raw_url, keyword, chat_task_id):
+    async def _fake_seed(result, raw_url, keyword, chat_task_id, profile=()):
         seen["seeds"].append(keyword)
 
     monkeypatch.setattr(matchers_mod, "get_parser", lambda keyword: _FakeParser())
@@ -161,7 +166,7 @@ async def test_live_keyword_never_reads_or_writes_local_cache(monkeypatch, tmp_p
     matchers_mod, seen = await _handler_env(monkeypatch, tmp_path, parse=_fake_result)
     sr = _live_search_result()
     cache_key = sr.searched.group(0)
-    matchers_mod._RESULT_CACHE.pop(cache_key, None)
+    matchers_mod._RESULT_CACHE.pop(_lkey(cache_key), None)
     try:
         await _run(sr)
 
@@ -169,9 +174,9 @@ async def test_live_keyword_never_reads_or_writes_local_cache(monkeypatch, tmp_p
         assert seen["replay_probes"] == 0, "入口 keyword 已判定短时效，不必再探测跨机缓存"
         # 种跨机缓存的调用拿到的是最终 keyword，真实实现据此直接跳过（见下方短链用例）
         assert seen["seeds"] == ["live.bili"]
-        assert cache_key not in matchers_mod._RESULT_CACHE, "直播结果不应留在本地缓存"
+        assert _lkey(cache_key) not in matchers_mod._RESULT_CACHE, "直播结果不应留在本地缓存"
     finally:
-        matchers_mod._RESULT_CACHE.pop(cache_key, None)
+        matchers_mod._RESULT_CACHE.pop(_lkey(cache_key), None)
 
 
 async def test_prepopulated_live_entry_is_not_replayed(monkeypatch, tmp_path):
@@ -180,14 +185,14 @@ async def test_prepopulated_live_entry_is_not_replayed(monkeypatch, tmp_path):
     sr = _live_search_result(text="https://live.bilibili.com/21452506")
     cache_key = sr.searched.group(0)
     stale = _fake_result(title="首帧卡片")
-    matchers_mod._RESULT_CACHE[cache_key] = stale
+    matchers_mod._RESULT_CACHE[_lkey(cache_key)] = stale
     try:
         await _run(sr)
 
         assert seen["parses"] == 1, "命中同键旧条目也必须回源解析，而不是重放首帧卡片"
-        assert matchers_mod._RESULT_CACHE[cache_key] is stale, "跳过路径不碰缓存（旧条目随 LRU 淘汰）"
+        assert matchers_mod._RESULT_CACHE[_lkey(cache_key)] is stale, "跳过路径不碰缓存（旧条目随 LRU 淘汰）"
     finally:
-        matchers_mod._RESULT_CACHE.pop(cache_key, None)
+        matchers_mod._RESULT_CACHE.pop(_lkey(cache_key), None)
 
 
 async def test_short_link_resolving_to_live_is_not_cached(monkeypatch, tmp_path):
@@ -201,10 +206,10 @@ async def test_short_link_resolving_to_live_is_not_cached(monkeypatch, tmp_path)
         await _run(sr)
 
         assert seen["parses"] == 1
-        assert cache_key not in matchers_mod._RESULT_CACHE, "b23 短链指向直播时不应留下本地缓存"
+        assert _lkey(cache_key) not in matchers_mod._RESULT_CACHE, "b23 短链指向直播时不应留下本地缓存"
         assert seen["seeds"] == ["live.bili"], "种跨机缓存的 skip 判定也应用最终 keyword"
     finally:
-        matchers_mod._RESULT_CACHE.pop(cache_key, None)
+        matchers_mod._RESULT_CACHE.pop(_lkey(cache_key), None)
 
 
 async def test_short_link_resolving_to_video_is_cached(monkeypatch, tmp_path):
@@ -217,10 +222,10 @@ async def test_short_link_resolving_to_video_is_cached(monkeypatch, tmp_path):
     try:
         await _run(sr)
 
-        assert cache_key in matchers_mod._RESULT_CACHE
+        assert _lkey(cache_key) in matchers_mod._RESULT_CACHE
         assert seen["seeds"] == ["/BV"]
     finally:
-        matchers_mod._RESULT_CACHE.pop(cache_key, None)
+        matchers_mod._RESULT_CACHE.pop(_lkey(cache_key), None)
 
 
 async def test_result_without_resolved_keyword_falls_back_to_entry_keyword(monkeypatch, tmp_path):
@@ -230,10 +235,10 @@ async def test_result_without_resolved_keyword_falls_back_to_entry_keyword(monke
     cache_key = sr.searched.group(0)
     try:
         await _run(sr)
-        assert cache_key in matchers_mod._RESULT_CACHE
+        assert _lkey(cache_key) in matchers_mod._RESULT_CACHE
         assert seen["seeds"] == ["b23.tv"]
     finally:
-        matchers_mod._RESULT_CACHE.pop(cache_key, None)
+        matchers_mod._RESULT_CACHE.pop(_lkey(cache_key), None)
 
 
 def test_cache_result_honors_keyword_predicate(monkeypatch, tmp_path):
@@ -241,7 +246,7 @@ def test_cache_result_honors_keyword_predicate(monkeypatch, tmp_path):
     from nonebot_plugin_parser import matchers as matchers_mod
 
     render = _render_file(tmp_path)
-    key = "https://example.com/skip-predicate"
+    key = _lkey("https://example.com/skip-predicate")
     matchers_mod._RESULT_CACHE.pop(key, None)
     try:
         matchers_mod._cache_result(key, _fake_result(render), keyword="live.douyin")

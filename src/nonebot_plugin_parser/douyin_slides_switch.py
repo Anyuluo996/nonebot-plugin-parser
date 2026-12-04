@@ -37,6 +37,14 @@ def save_legacy_groups() -> None:
 _LEGACY_GROUPS: set[str] = load_legacy_groups()
 
 
+def is_slides_legacy_group(group_key: str) -> bool:
+    """只读访问器：该群是否开启抖音图文逐项发送模式（私聊/未知群恒为合成模式）。
+
+    供 ``session_profile`` 组装会话画像等只读场景；写路径仍走开关命令。
+    """
+    return group_key in _LEGACY_GROUPS
+
+
 def is_slides_legacy_mode(session: Session) -> bool:
     """判断当前会话是否开启了抖音图文逐项发送模式（私聊恒为合成模式）"""
     if session.scene.is_private:

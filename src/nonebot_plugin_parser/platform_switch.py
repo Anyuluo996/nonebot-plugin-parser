@@ -45,6 +45,14 @@ def get_group_key(session: Session) -> str:
     return f"{session.scope}_{session.scene_path}"
 
 
+def disabled_platforms_for(group_key: str) -> set[str]:
+    """只读访问器：该群关闭解析的平台名集合（返回副本，调用方可放心遍历）。
+
+    供 ``session_profile`` 组装会话画像等只读场景；写路径仍走开关命令。
+    """
+    return set(_DISABLED_PLATFORMS_DICT.get(group_key, set()))
+
+
 def is_platform_enabled(session: Session, platform_name: str) -> bool:
     """判断指定平台在当前会话中是否启用
 

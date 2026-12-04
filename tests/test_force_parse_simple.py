@@ -191,23 +191,23 @@ def test_result_cache_uses_deepcopy_and_skips_invalid_results(tmp_path):
         render_image=render_path,
     )
 
-    _cache_result("ok", result)
-    cached = _get_cached_result("ok")
+    _cache_result(("ok", ()), result)
+    cached = _get_cached_result(("ok", ()))
     assert cached is not None
     assert cached is not result
     assert cached.contents is not result.contents
 
     cached.title = "changed"
     cached.contents.append(ImageContent(image_path))
-    cached_again = _get_cached_result("ok")
+    cached_again = _get_cached_result(("ok", ()))
     assert cached_again is not None
     assert cached_again.title == "origin"
     assert len(cached_again.contents) == 1
 
     invalid = ParseResult(platform=_platform(), contents=[ImageContent(tmp_path / "missing.png")])
-    _cache_result("bad", invalid)
-    assert _get_cached_result("bad") is None
-    assert "bad" not in _RESULT_CACHE
+    _cache_result(("bad", ()), invalid)
+    assert _get_cached_result(("bad", ())) is None
+    assert ("bad", ()) not in _RESULT_CACHE
 
     clear_result_cache()
 

@@ -10,11 +10,11 @@ stub parser / stub renderer 在测试函数内定义 —— NoneBot 初始化发
 路由挂独立 FastAPI app（不依赖 driver 配置），fastapi 由 dev 依赖提供。
 """
 
-import asyncio
-import json
 import re
-import sqlite3
+import json
 import time
+import asyncio
+import sqlite3
 from typing import ClassVar
 from urllib.parse import quote
 
@@ -32,7 +32,7 @@ _JPEG = b"\xff\xd8\xff" + b"fake-jpeg-body"
 @pytest.fixture(autouse=True)
 async def api_env(tmp_path, monkeypatch):
     """每个测试独立的 DB / 媒体目录 / 配置；清空限流桶与任务注册表。"""
-    from nonebot_plugin_parser.api import media, runner, routes, store
+    from nonebot_plugin_parser.api import media, store, routes, runner
     from nonebot_plugin_parser.config import pconfig
 
     monkeypatch.setattr(store, "_DB_PATH", tmp_path / "api_tasks.db")
@@ -55,8 +55,8 @@ async def api_env(tmp_path, monkeypatch):
 
 @pytest.fixture
 async def client(api_env):
+    from httpx import AsyncClient, ASGITransport
     from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
 
     from nonebot_plugin_parser.api import routes
 
@@ -68,13 +68,13 @@ async def client(api_env):
 
 def _install_stub(monkeypatch, tmp_path, *, behavior: str = "ok", hang_event=None):
     """注册 stub parser + stub renderer，预置真实媒体文件，返回 (parser, 文件路径表)。"""
-    from nonebot_plugin_parser.exception import TipException
-    from nonebot_plugin_parser.helper import UniHelper, UniMessage
-    from nonebot_plugin_parser.matchers import KEYWORD_PARSER_MAP
     from nonebot_plugin_parser import renders
+    from nonebot_plugin_parser.helper import UniHelper, UniMessage
     from nonebot_plugin_parser.renders import BaseRenderer
-    from nonebot_plugin_parser.parsers.base import BaseParser, Platform, PlatformEnum, handle
-    from nonebot_plugin_parser.parsers.data import Author, ImageContent, ParseResult, VideoContent
+    from nonebot_plugin_parser.matchers import KEYWORD_PARSER_MAP
+    from nonebot_plugin_parser.exception import TipException
+    from nonebot_plugin_parser.parsers.base import Platform, BaseParser, PlatformEnum, handle
+    from nonebot_plugin_parser.parsers.data import Author, ParseResult, ImageContent, VideoContent
 
     img = tmp_path / "img.png"
     img.write_bytes(_PNG)
@@ -169,7 +169,7 @@ async def test_auth_non_ascii_no_500_and_counted(client):
     服务端拿到的 token str 是非 ASCII 的 mojibake —— str 形态的 compare_digest
     会 TypeError（未捕获即 500 且绕过限流），bytes 形态安全返回 False。
     """
-    bad_token = "测试token".encode("utf-8")
+    bad_token = "测试token".encode()
     bad_headers = {"Authorization": b"Bearer " + bad_token}
     for _ in range(3):
         r = await client.post("/parser/api/tasks", json={"url": "https://stub.example/abc"}, headers=bad_headers)
@@ -304,7 +304,8 @@ async def test_succeeded_envelope_snapshot_and_signing(client, monkeypatch, tmp_
     assert meta["title"] == "标题"
     assert meta["author"]["name"] == "作者"
     assert meta["author"]["avatar"].startswith("http://media.test/parser/api/media/")
-    assert "sig=" in meta["author"]["avatar"] and "exp=" in meta["author"]["avatar"]
+    assert "sig=" in meta["author"]["avatar"]
+    assert "exp=" in meta["author"]["avatar"]
 
     # messages：全部媒体引用都是现签 URL，无 base64 / file:// / 宿主路径残留
     text = json.dumps(result, ensure_ascii=False)
@@ -318,9 +319,11 @@ async def test_succeeded_envelope_snapshot_and_signing(client, monkeypatch, tmp_
 
     # 落库层无泄露：result_json 不含 base_url、签名、宿主路径（源链接 url 属合法载荷）
     row = await store.get_task(task_id)
-    raw = sqlite3.connect(str(tmp_path / "api_tasks.db")).execute(
-        "SELECT result_json FROM tasks WHERE task_id = ?", (task_id,)
-    ).fetchone()[0]
+    raw = (
+        sqlite3.connect(str(tmp_path / "api_tasks.db"))
+        .execute("SELECT result_json FROM tasks WHERE task_id = ?", (task_id,))
+        .fetchone()[0]
+    )
     assert "http://media.test" not in raw
     assert "sig=" not in raw
     assert "exp=" not in raw
@@ -328,7 +331,8 @@ async def test_succeeded_envelope_snapshot_and_signing(client, monkeypatch, tmp_
     assert str(tmp_path) not in raw
     assert raw.count("media://") >= 1
     assert '"url": "https://stub.example/abc"' in raw
-    assert row is not None and row["staged_files"]
+    assert row is not None
+    assert row["staged_files"]
 
 
 async def test_repeat_get_fresh_signatures(client, monkeypatch, tmp_path):
@@ -399,7 +403,7 @@ async def test_segment_forms_staged_with_correct_ext(client, monkeypatch, tmp_pa
 
 
 async def test_ext_whitelist_falls_back_to_bin(client, monkeypatch, tmp_path):
-    from nonebot_plugin_parser.api.media import gen_filename, pick_ext, pick_ext_from_magic
+    from nonebot_plugin_parser.api.media import pick_ext, gen_filename, pick_ext_from_magic
 
     assert pick_ext("photo.JPG") == ".jpg"
     assert pick_ext("video.mp4") == ".mp4"
@@ -418,7 +422,6 @@ async def test_ext_whitelist_falls_back_to_bin(client, monkeypatch, tmp_path):
 
 async def _staged_media_url(client, monkeypatch, tmp_path):
     _install_stub(monkeypatch, tmp_path)
-    from nonebot_plugin_parser.api import routes
 
     task_id = (await _submit(client)).json()["task_id"]
     _, body = await _wait_done(client, task_id)
@@ -427,7 +430,7 @@ async def _staged_media_url(client, monkeypatch, tmp_path):
 
 
 async def test_media_endpoint_happy_path(client, monkeypatch, tmp_path):
-    task_id, url = await _staged_media_url(client, monkeypatch, tmp_path)
+    _task_id, url = await _staged_media_url(client, monkeypatch, tmp_path)
     r = await client.get(url)
     assert r.status_code == 200
     assert r.headers["x-content-type-options"] == "nosniff"
@@ -486,7 +489,7 @@ async def test_delete_running_cancels_and_releases(client, monkeypatch, tmp_path
     """DELETE running 任务：await 取消 + cancelled 状态 + 配额释放；可重新提交同 URL。"""
     hang = asyncio.Event()
     _install_stub(monkeypatch, tmp_path, behavior="hang", hang_event=hang)
-    from nonebot_plugin_parser.api import media, runner, store
+    from nonebot_plugin_parser.api import runner
 
     task_id = (await _submit(client)).json()["task_id"]
     await asyncio.sleep(0.2)  # 等 runner 进入 hang
@@ -622,8 +625,7 @@ def _age_rows(tmp_path, task_id, *, created_shift: int, finished_shift: int | No
 
 async def test_cleanup_expired_rows_and_orphan_dirs(client, monkeypatch, tmp_path):
     _install_stub(monkeypatch, tmp_path)
-    from nonebot_plugin_parser.api import media, run_cleanup
-    from nonebot_plugin_parser.api import store
+    from nonebot_plugin_parser.api import media, store, run_cleanup
 
     monkeypatch.setattr(media.quota, "_used", 0)
 
@@ -677,7 +679,7 @@ async def test_stale_marked_before_cleanup_can_delete(client, monkeypatch, tmp_p
 async def test_shutdown_cancels_pending(client, monkeypatch, tmp_path):
     hang = asyncio.Event()
     _install_stub(monkeypatch, tmp_path, behavior="hang", hang_event=hang)
-    from nonebot_plugin_parser.api import runner, store
+    from nonebot_plugin_parser.api import store, runner
 
     task_id = (await _submit(client)).json()["task_id"]
     await asyncio.sleep(0.2)
@@ -692,14 +694,14 @@ async def test_cancel_pending_downloads_cancels_tasks(tmp_path):
     """cancel_pending_downloads 直接取消 Task 形态的惰性下载字段（回归：不能只遍历裸协程）。"""
     from asyncio import Task
 
+    from nonebot_plugin_parser.parsers.base import PlatformEnum
     from nonebot_plugin_parser.parsers.data import (
         Author,
-        ImageContent,
-        ParseResult,
         Platform,
+        ParseResult,
+        ImageContent,
         VideoContent,
     )
-    from nonebot_plugin_parser.parsers.base import PlatformEnum
 
     async def _sleep():
         await asyncio.sleep(60)
@@ -719,7 +721,8 @@ async def test_cancel_pending_downloads_cancels_tasks(tmp_path):
     # 让 cancel 落地
     await asyncio.sleep(0)
     for t in (pending, cover, avatar):
-        assert isinstance(t, Task) and t.cancelled()
+        assert isinstance(t, Task)
+        assert t.cancelled()
 
 
 # ── store 并发与写前复查 ─────────────────────────────────────────────
@@ -761,8 +764,17 @@ async def test_list_tasks_without_result_column(client, monkeypatch, tmp_path):
     assert len(body["items"]) == 2
     # 列表项走信封字段（不含 result），DB 大列（result_json/staged_files）不 SELECT
     expected_keys = {
-        "task_id", "status", "url", "platform", "source", "error_kind", "error", "cache_hit",
-        "created_at", "started_at", "finished_at",
+        "task_id",
+        "status",
+        "url",
+        "platform",
+        "source",
+        "error_kind",
+        "error",
+        "cache_hit",
+        "created_at",
+        "started_at",
+        "finished_at",
     }
     assert all(set(item.keys()) == expected_keys for item in body["items"])
 
@@ -773,7 +785,7 @@ async def test_list_tasks_without_result_column(client, monkeypatch, tmp_path):
 async def test_chat_task_lifecycle_and_reason():
     """聊天任务：running 行 → 成功置 succeeded / 失败置 failed 带原因。"""
     from nonebot_plugin_parser.api import store
-    from nonebot_plugin_parser.api.chat import record_chat_result, record_chat_start
+    from nonebot_plugin_parser.api.chat import record_chat_start, record_chat_result
 
     task_id = await record_chat_start("https://stub.example/Chat", "douyin")
     assert task_id is not None
@@ -800,7 +812,7 @@ async def test_chat_task_lifecycle_and_reason():
 async def test_chat_record_never_raises(tmp_path, monkeypatch):
     """记录入口整体吞异常：DB 指向父目录不存在的位置也不拖垮聊天链路。"""
     from nonebot_plugin_parser.api import store
-    from nonebot_plugin_parser.api.chat import record_chat_result, record_chat_start
+    from nonebot_plugin_parser.api.chat import record_chat_start, record_chat_result
 
     monkeypatch.setattr(store, "_DB_PATH", tmp_path / "no-such-dir" / "x.db")
     assert await record_chat_start("https://stub.example/x", "douyin") is None
@@ -862,8 +874,7 @@ async def test_schema_migration_adds_source(tmp_path, monkeypatch):
         "created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER)"
     )
     conn.execute(
-        "INSERT INTO tasks (task_id, url, url_norm, status, created_at) "
-        "VALUES (?, ?, ?, 'succeeded', 1700000000)",
+        "INSERT INTO tasks (task_id, url, url_norm, status, created_at) VALUES (?, ?, ?, 'succeeded', 1700000000)",
         ("o" * 22, "https://stub.example/old", "https://stub.example/old"),
     )
     conn.commit()
@@ -896,7 +907,7 @@ def test_init_db_concurrent_workers(tmp_path, monkeypatch):
         barrier.wait(timeout=5)
         try:
             store._init_db()
-        except Exception as e:  # noqa: BLE001 — 收集全部线程失败用于断言
+        except Exception as e:
             errors.append(repr(e))
 
     threads = [threading.Thread(target=_target) for _ in range(4)]

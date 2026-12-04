@@ -32,8 +32,8 @@ class _PlainRenderer:
 async def test_non_question_page_falls_back_to_common_renderer(monkeypatch):
     """全局渲染器没有 render_image 时回退 CommonRenderer，不再 AttributeError。"""
     import nonebot_plugin_parser.renders as renders
-    from nonebot_plugin_parser.renders.common import CommonRenderer
     from nonebot_plugin_parser.renders.zhihu import Renderer
+    from nonebot_plugin_parser.renders.common import CommonRenderer
 
     called = []
 
@@ -46,7 +46,8 @@ async def test_non_question_page_falls_back_to_common_renderer(monkeypatch):
 
     result = _result(graphics=["知乎文章正文"])
     assert await Renderer().render_image(result) == b"fake-png"
-    assert len(called) == 1 and called[0][1] is result, "应调用 CommonRenderer.render_image(result)"
+    assert len(called) == 1, "应调用 CommonRenderer.render_image(result)"
+    assert called[0][1] is result, "应调用 CommonRenderer.render_image(result)"
     assert isinstance(called[0][0], CommonRenderer), "回退实例应为 CommonRenderer"
 
 

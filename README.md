@@ -387,7 +387,7 @@ parser_screenshot=True
 parser_screenshot_full_page=False
 
 # [可选] 异步解析 API（HTTP 提交链接返回任务 ID，轮询取结果；聊天解析也会入库供按链接查询）
-# 详见 docs/features/FEATURE_ASYNC_API.md。需安装 extras: uv add "nonebot-plugin-parser[api]"
+# 端点契约见 src/nonebot_plugin_parser/api/routes.py。需安装 extras: uv add "nonebot-plugin-parser[api]"
 # 四项齐备才注册路由（enabled + token + base_url + fastapi driver），缺任一仅 log 不报错
 parser_api_enabled=false
 # Bearer Token（建议 openssl rand -hex 32 生成），同时派生媒体 URL 签名密钥
@@ -409,7 +409,7 @@ parser_api_media_sig_ttl=3600
 # [可选] 跨机解析结果缓存（相同链接复用上次完整解析结果，不重复解析/下载）
 # 聊天链路与 API 自动共享：聊天命中直发渲染产物（跳过解析+渲染），解析成功也会种缓存；
 # 前提：API 完整启用（清理 job 存在）且协议端能读到 api_media/ 目录（共享 data_dir 挂载）
-# 详见 docs/features/FEATURE_ASYNC_API.md 与 deploy/rcache-redis/。需安装 extras: uv add "nonebot-plugin-parser[rcache]"
+# 详见 deploy/rcache-redis/。需安装 extras: uv add "nonebot-plugin-parser[rcache]"
 # Redis 不可用时按未命中降级（熔断 30s），绝不影响解析主流程
 parser_rcache_enabled=false
 # Redis 连接串（插件专用 ACL 用户，部署见 deploy/rcache-redis/）

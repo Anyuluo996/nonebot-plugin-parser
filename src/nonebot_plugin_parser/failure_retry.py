@@ -32,7 +32,7 @@ async def _retry_one(record: dict) -> None:
         return
 
     # 找到能处理该 URL 的 parser，重建 (keyword, searched)
-    # 经模块内别名调用：公共实现挂在 matchers（与 api 异步任务共用同一函数），
+    # 经模块内别名调用：公共实现挂在 parsers.registry（与 api 异步任务共用同一函数），
     # 测试 monkeypatch 的也是本模块的这个名字
     parser = _find_parser_for_url(url)
     if parser is None:
@@ -81,8 +81,11 @@ async def _retry_one(record: dict) -> None:
 
 
 def _find_parser_for_url(url: str) -> BaseParser | None:
-    """``find_parser_for_url`` 的向后兼容别名（公共实现见 matchers.find_parser_for_url）。"""
-    from .matchers import find_parser_for_url
+    """``find_parser_for_url`` 的模块内别名（公共实现见 parsers.registry.find_parser_for_url）。
+
+    保留独立命名：_retry_one 经本模块的这个别名调用，测试 monkeypatch 的也是它。
+    """
+    from .parsers.registry import find_parser_for_url
 
     return find_parser_for_url(url)
 

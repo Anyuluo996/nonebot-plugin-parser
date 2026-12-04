@@ -51,7 +51,7 @@ _TAG_TEXT: dict[str, str] = {
     "kugou": "酷狗",
 }
 
-# 全局字体路径缓存（避免每次渲染重新查找 TTF）
+# 全局字体路径缓存（避免每次渲染重新查找字体文件）
 _FONT_PATH: Path | None = None
 
 

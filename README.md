@@ -429,6 +429,25 @@ parser_rcache_skip_keywords=["live.bili", "live.douyin"]
 </details>
 
 <details>
+<summary>内置默认字体</summary>
+
+渲染默认使用 Adobe [Source Han Sans SC / 思源黑体](https://github.com/adobe-fonts/source-han-sans) 2.005 Regular 的子集，按 [SIL OFL 1.1](src/nonebot_plugin_parser/renders/resources/OFL.txt) 随插件分发。子集覆盖原内置字体（汉仪字体，无许可说明，已移除）的全部码位，外加 Latin、中文标点与常用符号，约 1.17 万码位 / 5.4MB。
+
+按 OFL 对保留字体名称（RFN: `Source`）的要求，子集（修改版）的字体名改为 `Parsans SC`，原始出处记录在字体的 description / version 字段与 `OFL.txt` 中。可用 `parser_custom_font` 配置任意自定义字体覆盖默认值。
+
+复现子集（`unicodes.txt` 为目标码位列表：原内置字体 cmap ∪ Latin ∪ 中文标点 ∪ 常用符号，与源字体 cmap 取交集）：
+
+```bash
+uvx --from fonttools pyftsubset SourceHanSansSC-Regular.otf \
+  --unicodes-file=unicodes.txt \
+  --output-file=SourceHanSansSC-Subset.otf \
+  --layout-features='*' --name-IDs='*' --name-languages='*' --name-legacy \
+  --notdef-outline --recalc-bounds --glyph-names
+```
+
+</details>
+
+<details>
 <summary>推荐的字体</summary>
 
 - [LXGW ZhenKai / 霞鹜臻楷](https://github.com/lxgw/LxgwZhenKai) 效果图使用字体

@@ -1,7 +1,9 @@
 """matcher 包入口。
 
 本模块只保留**核心解析调度**与不依赖凭据/点歌/Telegram 登录的基础命令:
-- 解析结果缓存 ``_RESULT_CACHE`` 与 ``parser_handler``
+- 解析结果缓存 ``_RESULT_CACHE`` 与 ``parser_handler``。handler 只保留主流程
+  (前置检查 → 取结果 → 发送 → 记账)；聊天记录与跨机结果缓存等旁路功能经
+  :mod:`matchers.hooks` 的钩子接入，主流程不直接依赖 api 包
 - ``bm`` / ``ym`` / ``blogin`` 命令
 - ``register_parser_matcher`` (启动时注册 keyword matcher; 实例化与注册表登记
   委托 :func:`parsers.registry.register_parser_instances`)
@@ -28,6 +30,7 @@ import re
 import asyncio
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, cast
+from dataclasses import dataclass
 
 from nonebot import logger, get_driver, on_command
 from nonebot.params import CommandArg
@@ -38,6 +41,7 @@ from nonebot_plugin_uninfo import Session, UniSession
 
 from . import auth
 from .rule import PSR_FORCE_PARSE_KEY, Searched, SearchResult, on_keyword_regex
+from .hooks import HOOKS, ParseContext
 from ..utils import LimitedSizeDict
 from .filter import is_tg_authorized, is_platform_enabled
 from ..config import gconfig, pconfig
@@ -54,6 +58,7 @@ if TYPE_CHECKING:
     # F10 后 parsers 顶层导出的各 XxxParser 类型是 type[BaseParser] | None（导入隔离
     # 的代价），不含平台专有信息。本模块 bm / ym / blogin 需要平台专有属性，这里仅
     # 类型检查期引入真实类，供调用点把已收窄的类 cast 回精确类型（运行时零开销）。
+    from ..parsers.base import BaseParser
     from ..parsers.youtube import YouTubeParser as _YouTubeParserType
     from ..parsers.bilibili import BilibiliParser as _BilibiliParserType
 from ..parsers.registry import (
@@ -278,15 +283,9 @@ async def _send_parse_result(result: ParseResult) -> None:
     await _send_message_list(messages)
 
 
-async def parser_handler(
-    sr: SearchResult = Searched(),
-    session: Session = UniSession(),
-    state: T_State = {},
-):
-    """统一的解析处理器"""
-    # 1. 获取对应平台 parser
-    parser = get_parser(sr.keyword)
-
+def _precheck(sr: SearchResult, session: Session, state: T_State, parser: "BaseParser") -> bool:
+    """解析前置检查（步骤 2 ~ 3.1）。返回 False 表示静默跳过；无权限时抛 TipException
+    （不在主流程的 try 内，原样上抛）。"""
     # 2. 检查是否使用前缀强制触发
     force_parse = state.get(PSR_FORCE_PARSE_KEY, False)
     logger.debug(f"强制解析标记: {force_parse}, state keys: {list(state.keys())}")
@@ -294,17 +293,16 @@ async def parser_handler(
     # 3. 检查平台是否在当前群组被禁用（强制解析时跳过此检查）
     platform_enabled = is_platform_enabled(session, parser.platform.name)
     logger.debug(f"平台 {parser.platform.name} 启用状态: {platform_enabled}")
-
     if not force_parse and not platform_enabled:
         logger.debug(f"平台 {parser.platform.name} 在群组 {session.scene_path} 中已被禁用，跳过解析")
-        return
+        return False
 
     # 3.05 黑名单: 全局封禁用户不解析(自动解析 + 前缀强制解析都不做)
     _session_user = getattr(session, "user", None)
     user_id = str(_session_user.id) if _session_user else None
     if user_id and auth.is_blacklisted(user_id):
         logger.info(f"用户 {user_id} 在全局黑名单中, 跳过解析")
-        return
+        return False
 
     # 3.06 前缀强制解析授权: 仅当平台被群管「关闭解析」后, 前缀强制解析才需授权。
     # 平台开着时人人可用前缀(行为零变化); 平台关了, 只有被授权的用户能 par+链接 绕过。
@@ -320,246 +318,226 @@ async def parser_handler(
         if not authorized:
             logger.info(f"用户 {user_id} 无 Telegram 解析权限，拒绝")
             raise TipException("无 Telegram 解析权限，请联系 SUPERUSER 执行「tg授权」")
+    return True
+
+
+@dataclass(slots=True)
+class _ParseRun:
+    """一次聊天解析请求的主流程状态；``ctx`` 是钩子可见的那部分。"""
+
+    ctx: ParseContext
+    sr: SearchResult
+    session: Session
+    parser: "BaseParser"
+    event: object
+    key: tuple[str, tuple] = ("", ())
+    """(命中串, 会话画像)：本地结果缓存与并发合并共用"""
+    skip_cache: bool = False
+    """入口 keyword 属短时效内容：不读缓存、不探测重放、不参与合并"""
+    timed_out: bool = False
+    """本次失败是否因顶层超时（由 _parse 置位）：决定失败分类与日志形态"""
+    leader_fut: "asyncio.Future[ParseResult | None] | None" = None
+    """F04 并发合并的领头 future；非 None 时 finally 必须兜底结算"""
+
+
+async def _lookup_result(run: _ParseRun) -> ParseResult | None:
+    """取结果（步骤 4）：本地缓存 → 同链接并发合并。命中则返回；未命中返回 None，
+    并登记为并发合并的领头、通知钩子「即将回源」（聊天行在此建立）。"""
+    url = run.ctx.url
+    run.key = (url, session_profile(run.session))
+    run.ctx.profile = run.key[1]
+    # 短时效内容（直播等）不读缓存：重放首帧卡片比回源解析更糟。入口 keyword 命中
+    # 即跳过，顺带省一次跨机缓存探测；写入侧另按最终 handler keyword 判定
+    # （b23 短链可能指向直播，入口 keyword 看不出来）。
+    run.skip_cache = pconfig.skip_result_cache(run.ctx.keyword)
+    if not run.skip_cache:
+        result = _get_cached_result(run.key)
+        # 同链接并发合并（F04，D5 默认开）：已有同键请求在解析时，等它放行后拿深拷贝
+        # 快照，按缓存命中路径处理 —— 不建聊天行、不探测跨机重放；画像不同不合并
+        if result is None and pconfig.parse_coalesce:
+            result = await _await_inflight(run.key)
+            if result is not None:
+                logger.debug(f"并发合并命中: {url[:60]}")
+        if result is not None:
+            logger.debug(f"命中缓存: {url[:80]}")
+            return result
+        if pconfig.parse_coalesce:
+            # 领头登记先于聊天行与跨机重放探测：check-then-register 之间无让点，
+            # 探测阶段到达的跟随者也能合并进来；领头若命中重放提前返回，finally
+            # 兜底以 None 放行，跟随者自行探测/解析（重放命中本就意味着无需解析）。
+            run.leader_fut = _register_inflight(run.key)
+    await HOOKS.on_start(run.ctx)
+    return None
+
+
+async def _replay_cached(run: _ParseRun) -> bool:
+    """跨机结果缓存重放（步骤 4.5）：命中则直发渲染产物，跳过解析与渲染。
+
+    返回 True = 请求已结束（已发出，或已部分发出后记为发送失败）；False = 未命中 /
+    零发出（已清场），调用方回源解析。
+    """
+    if run.skip_cache:
+        return False
+    replay = await HOOKS.try_replay(run.ctx)
+    if replay is None:
+        return False
+    url = run.ctx.url
+    sent_flag: list[bool] = []
+    try:
+        await _send_message_list(replay, sent_flag=sent_flag)
+    except Exception as send_err:
+        if sent_flag:
+            # 部分发出后才失败：内容已出，重发会重复 —— 与发送段失败同口径收口
+            await _handle_send_error(run, send_err, replayed=True)
+            return True
+        # 零发出异常 → 与无异常零发出同一处理（下方清场回源）
+    if sent_flag:
+        await HOOKS.on_replay_sent(run.ctx)
+        logger.info(f"聊天命中结果缓存: task={(run.ctx.chat_task_id or '?')[:8]}… url={url[:60]}")
+        await safe_reaction(run.event, "done")
+        return True
+    # 零发出（发送异常或合并转发降级全部失败）：清掉已物化的媒体目录与行上的 staged
+    # 清单，回源解析兜底（行保持 running，走正常终态）
+    logger.warning(f"结果缓存重放零发出，回源解析: url={url[:60]}")
+    await HOOKS.abandon_replay(run.ctx)
+    return False
+
+
+async def _parse(run: _ParseRun) -> ParseResult:
+    """回源解析（步骤 5）。``parse_with_retry`` 内含顶层超时兜底 + 解析层即时重试。
+
+    顶层超时兜底防止某 parser 网络请求静默挂起导致主流程无限 await（如 curl_cffi
+    静默忽略 httpx.Timeout）。超时走失败分支：打 WARNING + record_failure + fail
+    表情，从而可被 L2 后台重试救援。重试不覆盖超时 / Telegram，口径详见 parse_retry。
+    NOTE: 超时取消 parse 不会取消 parser 已 create_task 的惰性下载 task（抖音 / B 站等
+    视频 / 图片下载在 render 阶段才 await），它们会变孤儿继续跑完 —— 不会数据损坏
+    （下载在 tempdir/aiofiles async with 内，取消触发 __aexit__ 清理），代价是浪费并发
+    槽与带宽，属已接受的短期取舍。真正挂起的 parser 记进 failure_store 后，L2 重试
+    （_PER_RETRY_TIMEOUT=60s < parse_timeout）大概率同样挂起 —— L2 尽力而为，最坏消耗
+    retry 次数后标记 reported，不会无限重试。
+    """
+    try:
+        return await parse_with_retry(run.parser, run.ctx.keyword, run.sr.searched)
+    except asyncio.TimeoutError:
+        # 比 isinstance(e, TimeoutError) 更精确：避免误判 parser 内部自行用
+        # asyncio.timeout 抛出的 TimeoutError
+        run.timed_out = True
+        raise
+
+
+async def _handle_send_error(run: _ParseRun, send_err: Exception, *, replayed: bool) -> None:
+    """发送段失败：记 failure_store + 聊天行置 failed + fail 表情，不再向上冒泡。
+
+    与解析段分开记录：协议端 ActionFailed（如 NapCat NTQQ sendMsg 回调假超时
+    retcode=1200）曾被统一误标为「解析失败」，误导排查方向（2026-09-27 案例）。
+    与原异常路径行为一致：不缓存结果、不置完成表情。
+    """
+    msg = f"发送段 {type(send_err).__name__}: {send_err!s}"
+    where = f"[{run.parser.platform.display_name}]"
+    if replayed:
+        logger.error(f"缓存重放发送失败(已部分发出) {where}: {run.ctx.url[:80]} - {send_err!r}")
+    else:
+        logger.exception(f"发送失败 {where}: {run.ctx.url[:80]}")
+    record_failure(
+        url=run.ctx.url,
+        platform=run.parser.platform.name,
+        error=msg,
+        report_url=extract_report_url(run.sr.searched),
+    )
+    await HOOKS.on_send_error(run.ctx, msg)
+    await safe_reaction(run.event, "fail")
+
+
+async def _handle_semantic_error(run: _ParseRun, e: "TipException | IgnoreException") -> None:
+    """语义性结果（TipException / IgnoreException）：发提示 + done 表情，不记
+    failure_store（重试无意义），不冒泡成 ERROR。"""
+    await HOOKS.on_tip(run.ctx, e.message, "ignore" if isinstance(e, IgnoreException) else "tip")
+    try:
+        await UniMessage(e.message).send()
+    except Exception:
+        logger.exception(f"发送 {type(e).__name__} 提示失败")
+    await safe_reaction(run.event, "done")
+
+
+async def _handle_failure(run: _ParseRun, e: Exception) -> None:
+    """解析失败（步骤 5 抛出的非语义异常）：记 failure_store + 聊天行置 failed + fail
+    表情。异常由调用方原样上抛（供 L2 重试兜底）。须在 except 块内调用 ——
+    ``logger.exception`` 取的是正在处理的那个异常。"""
+    where = f"[{run.parser.platform.display_name}]"
+    if run.timed_out:
+        # 超时用 WARNING + 无堆栈（wait_for 取消的堆栈无排查价值），文案可读
+        error_msg = f"解析超时（>{pconfig.parse_timeout}s）"
+        logger.warning(f"解析超时 {where}: {run.ctx.url[:80]} (>{pconfig.parse_timeout}s)")
+    else:
+        # 普通异常用 ERROR + 完整堆栈
+        error_msg = f"{type(e).__name__}: {e!s}"
+        logger.exception(f"解析失败 {where}: {run.ctx.url[:80]}")
+    record_failure(
+        url=run.ctx.url,
+        platform=run.parser.platform.name,
+        error=error_msg,
+        report_url=extract_report_url(run.sr.searched),
+    )
+    await HOOKS.on_failure(run.ctx, "timeout" if run.timed_out else "parse_error", error_msg)
+    await safe_reaction(run.event, "fail")
+
+
+async def parser_handler(
+    sr: SearchResult = Searched(),
+    session: Session = UniSession(),
+    state: T_State = {},
+):
+    """统一的解析处理器"""
+    # 1. 获取对应平台 parser，并做前置检查（禁用平台 / 黑名单 / 强制解析与 Telegram 授权）
+    parser = get_parser(sr.keyword)
+    if not _precheck(sr, session, state, parser):
+        return
 
     # 3. 添加"处理中"表情
     event = current_event.get()
     await safe_reaction(event, "resolving")
 
-    # 标记本次解析是否因顶层超时失败（由下方 wait_for 置位），
-    # 用于 except 分支区分超时与普通异常——比 isinstance(e, TimeoutError) 更精确，
-    # 避免误判 parser 内部自行用 asyncio.timeout 抛出的 TimeoutError。
-    # 声明在 try 之外：若 try 早期（如缓存读取）抛异常，except 分支引用它仍安全已绑定。
-    timed_out = False
-    # 聊天来源任务记录（轻量方案：只记状态+失败原因，不存结果载荷）。缓存命中
-    # 不记录（并非一次真实解析）。记录本身整体吞异常，永不影响聊天链路。
-    chat_task_id: str | None = None
-    # F04 并发合并：本地缓存键与领头 future 同样声明在 try 之外，finally 兜底
-    # 结算时两者必已绑定（leader_fut 非 None 的前提是 local_key 已赋值）。
-    local_key: tuple[str, tuple] | None = None
-    leader_fut: "asyncio.Future[ParseResult | None] | None" = None
-
+    ctx = ParseContext(url=sr.searched.group(0), keyword=sr.keyword, platform=parser.platform.name)
+    run = _ParseRun(ctx=ctx, sr=sr, session=session, parser=parser, event=event)
     try:
-        # 4. 获取缓存结果。键 = (命中串, 会话画像)：抖音图文模式 / 群禁用平台
-        # 等会话级设置改变产物与策略，同链接不得跨画像互踩（F03b/c）；画像
-        # 归一化后私聊与默认群共享同一键。
-        cache_key = sr.searched.group(0)
-        profile = session_profile(session)
-        local_key = (cache_key, profile)
-        # 短时效内容（直播等）不读缓存：重放首帧卡片比回源解析更糟。入口 keyword 命中
-        # 即跳过，顺带省掉一次跨机缓存探测；写入侧另按最终 handler keyword 判定
-        # （b23 短链可能指向直播，入口 keyword 看不出来）。
-        skip_cache = pconfig.skip_result_cache(sr.keyword)
-        result = None if skip_cache else _get_cached_result(local_key)
-
-        # 4.2 同链接并发合并（F04，D5 默认开）：本地缓存未命中且非短时效时，
-        # 先看是否已有同键请求在解析（画像不同不合并，不变量 3）。跟随者等
-        # 领头放行后拿深拷贝快照，按缓存命中路径处理 —— 不建聊天行、不探测
-        # 跨机重放；领头以 None 放行（失败 / 不可缓存）时跟随者落到下方原流程。
-        coalesce = not skip_cache and pconfig.parse_coalesce
-        if result is None and coalesce:
-            merged = await _await_inflight(local_key)
-            if merged is not None:
-                result = merged
-                logger.debug(f"并发合并命中: {cache_key[:60]}")
-
+        result = await _lookup_result(run)  # 4. 本地缓存 / 同链接并发合并
         if result is None:
-            if coalesce:
-                # 领头登记先于聊天行与跨机重放探测：check-then-register 之间无让点，
-                # 探测阶段到达的跟随者也能合并进来；领头若命中重放提前返回，finally
-                # 兜底以 None 放行，跟随者自行探测/解析（重放命中本就意味着无需解析）。
-                leader_fut = _register_inflight(local_key)
-            # 5. 执行解析（parse_with_retry 内含：顶层超时兜底 + 解析层即时重试）
-            # 顶层超时兜底防止某 parser 网络请求静默挂起导致主流程无限 await
-            # （如 curl_cffi 静默忽略 httpx.Timeout）。超时走 except 分支：打 WARNING
-            # 日志 + record_failure + fail 表情，从而可被 L2 后台重试救援。
-            # 解析层即时重试防平台偶发失败（抖音改版/风控的 403/空 body），重试
-            # 成功直接走正常发送链路；全部失败才报错，且仍进 L2 后台重试兜底。
-            # 重试不覆盖超时/Telegram 的口径详见 parse_retry 模块注释。
-            # Telegram 豁免：其解析阶段需同步下载媒体，tdl 自身 timeout=600s 兜底。
-            # NOTE: 超时取消 parse 不会取消 parser 已 create_task 的惰性下载 task
-            # （抖音/B站等视频/图片下载在 render 阶段才 await），它们会变孤儿继续
-            # 跑完——不会数据损坏（下载在 tempdir/aiofiles async with 内，取消触发
-            # __aexit__ 清理），代价是浪费并发槽与带宽，属可接受的短期取舍。
-            # NOTE: 真正挂起的 parser 记进 failure_store 后，L2 重试（_PER_RETRY_TIMEOUT=60s
-            # < parse_timeout）大概率同样挂起——L2 是尽力而为，最坏消耗 retry 次数后标记
-            # reported，不会无限重试。若未来要让 L2 跳过超时记录，可在 record_failure 加
-            # is_timeout 标记。
-            from ..api.chat import record_chat_start
+            if await _replay_cached(run):  # 4.5 跨机结果缓存重放
+                return
+            result = await _parse(run)  # 5. 回源解析
 
-            chat_task_id = await record_chat_start(cache_key, parser.platform.name)
-
-            # 4.5 跨机结果缓存命中 → 重放渲染产物直发（跳过解析+渲染，二期）。
-            # try_replay 内部全吞异常返回 None，这里再兜一层 import/调用异常，
-            # 与 record_chat_* 同一原则：缓存永不影响聊天链路。画像透传拼进键，
-            # 非默认画像的群只重放同画像群种的条目（F03c：不绕过群级开关）。
-            replay: list[UniMessage[Any]] | None = None
-            if not skip_cache:
-                try:
-                    from .rcache_link import try_replay
-
-                    replay = await try_replay(cache_key, chat_task_id, profile)
-                except Exception:
-                    logger.opt(exception=True).debug("结果缓存重放探测失败（不影响聊天链路）")
-            if replay is not None:
-                sent_flag: list[bool] = []
-                try:
-                    await _send_message_list(replay, sent_flag=sent_flag)
-                except Exception as send_err:
-                    if sent_flag:
-                        # 部分发出后才失败：内容已出，重发会重复 —— 与发送段失败
-                        # 同口径收口（record_failure + 行置 failed + fail 表情）
-                        send_error_msg = f"发送段 {type(send_err).__name__}: {send_err!s}"
-                        logger.error(
-                            f"缓存重放发送失败(已部分发出) [{parser.platform.display_name}]: "
-                            f"{cache_key[:80]} - {send_err!r}"
-                        )
-                        record_failure(
-                            url=cache_key,
-                            platform=parser.platform.name,
-                            error=send_error_msg,
-                            report_url=extract_report_url(sr.searched),
-                        )
-                        from ..api.chat import record_chat_result
-
-                        await record_chat_result(chat_task_id, ok=False, error_kind="send_error", error=send_error_msg)
-                        await safe_reaction(event, "fail")
-                        return
-                    # 零发出异常 → 与无异常零发出同一处理（下方清场回源）
-                if sent_flag:
-                    from ..api.chat import record_chat_result
-
-                    await record_chat_result(chat_task_id, ok=True, cache_hit=True)
-                    logger.info(f"聊天命中结果缓存: task={(chat_task_id or '?')[:8]}… url={cache_key[:60]}")
-                    await safe_reaction(event, "done")
-                    return
-                # 零发出（发送异常或合并转发降级全部失败）：清掉已物化的媒体目录
-                # 与行上的 staged 清单，回源解析兜底（行保持 running，走正常终态）。
-                # replay 非 None 必然源于非 None task_id（try_replay 门控），
-                # pyright 无法推断，这里显式收窄。
-                logger.warning(f"结果缓存重放零发出，回源解析: url={cache_key[:60]}")
-                if chat_task_id is not None:
-                    try:
-                        from ..api.media import remove_task_dir
-                        from ..api.store import update_staged
-
-                        await remove_task_dir(chat_task_id)
-                        await update_staged(chat_task_id, [], 0)
-                    except Exception:
-                        logger.opt(exception=True).debug("重放零发出清场失败（不影响回源）")
-            try:
-                result = await parse_with_retry(parser, sr.keyword, sr.searched)
-            except asyncio.TimeoutError:
-                timed_out = True
-                raise
-        else:
-            logger.debug(f"命中缓存: {cache_key[:80]}")
-
-        # 6. 渲染内容消息并发送
-        # 发送段(含渲染/媒体处理)失败与解析段分开记录: 协议端 ActionFailed
-        # (如 NapCat NTQQ sendMsg 回调假超时 retcode=1200)曾被统一误标为
-        # 「解析失败」, 误导排查方向 (2026-09-27 案例)。与原异常路径行为一致:
-        # 不缓存结果、不置完成表情、置失败表情; 不再向上冒泡, 由本处收口记录。
+        # 6. 渲染内容消息并发送（发送段失败在此收口，不向上冒泡）
         try:
             await _send_parse_result(result)
         except Exception as send_err:
-            send_error_msg = f"发送段 {type(send_err).__name__}: {send_err!s}"
-            logger.exception(f"发送失败 [{parser.platform.display_name}]: {sr.searched.group(0)[:80]}")
-            record_failure(
-                url=sr.searched.group(0),
-                platform=parser.platform.name,
-                error=send_error_msg,
-                report_url=extract_report_url(sr.searched),
-            )
-            from ..api.chat import record_chat_result
-
-            await record_chat_result(chat_task_id, ok=False, error_kind="send_error", error=send_error_msg)
-            await safe_reaction(event, "fail")
+            await _handle_send_error(run, send_err, replayed=False)
             return
 
-        # 7. 缓存解析结果（直播等短时效内容按最终 handler keyword 跳过）。
-        # 返回的快照用于 F04 领头放行：_cache_result 结算后立即放行跟随者
-        # （不变量 4），不等聊天记录置成功与种缓存（二者可达数百毫秒）。
-        snapshot = _cache_result(local_key, result, keyword=_resolved_keyword(result, sr.keyword))
-        if leader_fut is not None and local_key is not None:
-            _settle_inflight(local_key, leader_fut, snapshot)
-
+        # 7. 缓存解析结果（直播等短时效内容按最终 handler keyword 跳过）。F04 领头在
+        # 此放行跟随者：不等聊天记录置成功与种缓存（二者可达数百毫秒）
+        keyword = _resolved_keyword(result, sr.keyword)
+        snapshot = _cache_result(run.key, result, keyword=keyword)
+        if run.leader_fut is not None:
+            _settle_inflight(run.key, run.leader_fut, snapshot)
         # 8. 聊天任务置成功 + 添加"完成"表情
-        from ..api.chat import record_chat_result
-
-        await record_chat_result(chat_task_id, ok=True)
+        await HOOKS.on_success(ctx, result)
         await safe_reaction(event, "done")
-
-        # 9. 种跨机结果缓存（二期写路径）。刻意放在完成反馈**之后**（P2-3）：
-        # build_result 的长图重切片 + 压缩 + Redis IO 可达数百毫秒，不能挡住
-        # 用户完成表情。整体吞异常（缓存永不影响聊天链路）。画像透传拼进键。
-        try:
-            from .rcache_link import seed_from_result
-
-            await seed_from_result(result, cache_key, _resolved_keyword(result, sr.keyword), chat_task_id, profile)
-        except Exception:
-            logger.opt(exception=True).debug("种结果缓存失败（不影响聊天链路）")
-
+        # 9. 种跨机结果缓存：刻意放在完成反馈之后（可达数百毫秒，不能挡住完成表情）
+        await HOOKS.on_delivered(ctx, result, keyword)
     except TipException as e:
-        # 可恢复的用户提示：发消息，不冒泡成 ERROR
-        from ..api.chat import record_chat_result
-
-        await record_chat_result(chat_task_id, ok=False, error_kind="tip", error=e.message)
-        try:
-            await UniMessage(e.message).send()
-        except Exception:
-            logger.exception("发送 TipException 提示失败")
-        await safe_reaction(event, "done")
+        await _handle_semantic_error(run, e)
     except IgnoreException as e:
-        # 语义性结果（歌曲不存在 / R18 未开启 / 平台未配置 / 时长超限）：解析器把给用户
-        # 看的文案放在异常里，与 TipException 同待遇 —— 发消息 + done 表情。不记
-        # failure_store（重试无意义），不冒泡成 ERROR。此前它落进下面的通用 except：
-        # 用户只收到 ❌，还被当成故障进了 L2 重试队列。
-        from ..api.chat import record_chat_result
-
-        await record_chat_result(chat_task_id, ok=False, error_kind="ignore", error=e.message)
-        try:
-            await UniMessage(e.message).send()
-        except Exception:
-            logger.exception("发送 IgnoreException 提示失败")
-        await safe_reaction(event, "done")
+        await _handle_semantic_error(run, e)
     except Exception as e:
-        # 解析失败：记录到日志层（原仅存 failure_store，日志层完全不可见）
-        if timed_out:
-            # 超时用 WARNING + 无堆栈（wait_for 取消的堆栈无排查价值），文案可读
-            error_msg = f"解析超时（>{pconfig.parse_timeout}s）"
-            logger.warning(
-                f"解析超时 [{parser.platform.display_name}]: {sr.searched.group(0)[:80]} (>{pconfig.parse_timeout}s)"
-            )
-        else:
-            # 普通异常用 ERROR + 完整堆栈
-            error_msg = f"{type(e).__name__}: {e!s}"
-            logger.exception(f"解析失败 [{parser.platform.display_name}]: {sr.searched.group(0)[:80]}")
-        # 记录解析失败到本地（供维护者排查，不影响主流程）
-        record_failure(
-            url=sr.searched.group(0),
-            platform=parser.platform.name,
-            error=error_msg,
-            report_url=extract_report_url(sr.searched),
-        )
-        # 聊天任务记录失败原因（error 保留异常详情，供维护者按链接排查）
-        from ..api.chat import record_chat_result
-
-        await record_chat_result(
-            chat_task_id,
-            ok=False,
-            error_kind="timeout" if timed_out else "parse_error",
-            error=error_msg,
-        )
-        # 发生错误，添加"失败"表情
-        await safe_reaction(event, "fail")
+        await _handle_failure(run, e)
         raise
     finally:
-        # F04 领头兜底结算（不变量 1）：Tip / Ignore / 解析异常 / 超时 / 取消 /
-        # 发送失败提前 return 等任何未经步骤 7 放行的路径，future 一律以 None
-        # 结束并摘除条目 —— 跟随者绝不悬挂，转而自行解析。步骤 7 已放行时
-        # future 已 done、条目已摘，这里是幂等空转。
-        if leader_fut is not None and local_key is not None:
-            _settle_inflight(local_key, leader_fut, None)
+        # F04 领头兜底结算（不变量 1）：未经步骤 7 放行的任何路径（Tip / Ignore / 解析
+        # 异常 / 超时 / 取消 / 发送失败提前 return）future 一律以 None 结束并摘除条目
+        # —— 跟随者绝不悬挂，转而自行解析。步骤 7 已放行时 future 已 done、条目已摘，
+        # 这里是幂等空转。
+        if run.leader_fut is not None:
+            _settle_inflight(run.key, run.leader_fut, None)
 
 
 _BILI_UNAVAILABLE_TIP = "B 站解析器当前不可用（导入失败或平台已被关闭）"

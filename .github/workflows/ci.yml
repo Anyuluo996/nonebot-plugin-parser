@@ -78,9 +78,15 @@ jobs:
       TASK: test-other
       PYTHON: ${{ matrix.python-version }}
       UV_NO_SYNC: 1
+      # 提交规范检查的基线: PR 事件用 base, push 事件用 before(新建分支时为全零,
+      # 卫生测试会识别并回退为只查 HEAD)
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          # 提交规范检查要 git log <基线>..HEAD, 默认的浅克隆(depth=1)里没有基线提交
+          fetch-depth: 0
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v7

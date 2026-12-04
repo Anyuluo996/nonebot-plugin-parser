@@ -22,13 +22,13 @@ import hashlib
 import logging
 import sqlite3
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import suppress, contextmanager, asynccontextmanager
 from collections import defaultdict
 from urllib.parse import urlparse
 
 from fastapi import Query, Header, FastAPI, Request, HTTPException
 from pydantic import Field, BaseModel, field_validator
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("failure-server")
@@ -138,13 +138,57 @@ ALLOWED_PLATFORMS: frozenset[str] = frozenset(
     }
 )
 
-app = FastAPI(title="parser-failure-server", docs_url=None, redoc_url=None, openapi_url=None)
+# 请求体大小上限（字节）。report 载荷各字段上限合计 < 7 KB，16 KB 已留足 JSON
+# 冗余；超限直接 413，不再让 pydantic 白白解析超大请求。不读 body、只看
+# Content-Length：chunked（无该 header）的极端请求由反代层 client_max_body_size 兜底。
+_MAX_BODY_BYTES = 16 * 1024
 
 
-# ── 启动检查 ──────────────────────────────────────────────────────
+async def _enforce_body_size_limit(request: Request, call_next):
+    """独立小中间件：Content-Length 超限直接 413。"""
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > _MAX_BODY_BYTES:
+        return JSONResponse(status_code=413, content={"detail": "request body too large"})
+    return await call_next(request)
 
 
-@app.on_event("startup")
+# 持引用防 GC：asyncio 只保留 create_task 返回值的弱引用，悬空任务可能被中途回收
+_maintenance_task: "asyncio.Task[None] | None" = None
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    """启动检查 + 保留清理 + 维护循环；关闭时回收后台任务。
+
+    引用的几个函数定义在本文件更下方，调用发生在 lifespan 进入时，名字届时已绑定。
+    """
+    _startup_checks()
+    _run_retention_cleanup()
+    global _maintenance_task
+    _maintenance_task = asyncio.create_task(_maintenance_loop())
+    try:
+        yield
+    finally:
+        task, _maintenance_task = _maintenance_task, None
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(
+    title="parser-failure-server",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=_lifespan,
+)
+app.middleware("http")(_enforce_body_size_limit)
+
+
+# ── 启动检查（由 _lifespan 在应用启动时调用） ─────────────────────
+
+
 def _startup_checks():
     if len(API_KEY) < MIN_KEY_LEN:
         raise RuntimeError(f"API_KEY 未设或长度 < {MIN_KEY_LEN}，拒绝启动")
@@ -400,27 +444,12 @@ def _run_retention_cleanup():
             log.info("[cleanup] removed %s records older than %s days", n, RETENTION_DAYS)
 
 
-@app.on_event("startup")
-def _cleanup_old():
-    _run_retention_cleanup()
-
-
-# 持引用防 GC：asyncio 只保留 create_task 返回值的弱引用，悬空任务可能被中途回收
-_maintenance_task: "asyncio.Task[None] | None" = None
-
-
-@app.on_event("startup")
-async def _start_maintenance_loop():
+async def _maintenance_loop():
     """每小时执行一次保留清理 + 限流桶瘦身（公开端点常驻，不靠重启兜底）。"""
-    global _maintenance_task
-
-    async def _loop():
-        while True:
-            await asyncio.sleep(3600)
-            try:
-                _run_retention_cleanup()
-                _prune_rate_buckets()
-            except Exception:
-                log.exception("[maintenance] periodic cleanup failed")
-
-    _maintenance_task = asyncio.create_task(_loop())
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            _run_retention_cleanup()
+            _prune_rate_buckets()
+        except Exception:
+            log.exception("[maintenance] periodic cleanup failed")

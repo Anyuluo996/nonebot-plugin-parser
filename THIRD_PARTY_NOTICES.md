@@ -48,7 +48,7 @@
 
 ## 资产
 
-- `src/nonebot_plugin_parser/renders/resources/HYSongYunLangHeiW.ttf`：默认渲染字体；该字体许可状态见后续处理。
+- `src/nonebot_plugin_parser/renders/resources/SourceHanSansSC-Subset.otf`：默认渲染字体。Adobe [Source Han Sans SC](https://github.com/adobe-fonts/source-han-sans)（思源黑体）Regular 的子集，按 SIL Open Font License 1.1 分发，许可见同目录 `OFL.txt`；子集化属修改版，字体内嵌的菜单名已改为 Parsans SC 以避开保留字体名称。（此前使用、无许可说明的汉仪字体已移除。）
 - `src/nonebot_plugin_parser/renders/resources/` 下的 `*.png`（平台图标、头像占位图、播放按钮）：仓库内未注明来源与许可。
 - `audio_sources/`：抖音平台内容的媒体样本（`MANIFEST.md` 内注明来源视频与作者），仅作测试固定样本，不随 wheel 分发；许可未在仓库内声明。
 

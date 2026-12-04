@@ -48,8 +48,9 @@ class FeedAnswerTarget(Struct):
     author: FeedAuthor = field(default_factory=FeedAuthor)
     question: FeedQuestion = field(default_factory=FeedQuestion)
 
-    async def get_content(self, parser: "BaseParser") -> list[str | Any]:
-        return await parse_rich_content(parser, self.content, "answer")
+    async def get_content(self, parser: "BaseParser", *, include_video: bool = True) -> list[str | Any]:
+        """``include_video=False`` 的用途见 :func:`parse_rich_content`（问题页批量拉取）。"""
+        return await parse_rich_content(parser, self.content, "answer", include_video=include_video)
 
 
 class FeedCard(Struct):

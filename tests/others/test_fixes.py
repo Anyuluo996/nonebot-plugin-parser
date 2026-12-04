@@ -10,8 +10,8 @@
 """
 
 import asyncio
+from typing import ClassVar
 from pathlib import Path
-from typing import Any, ClassVar
 
 import pytest
 
@@ -124,8 +124,6 @@ async def test_curl_stream_respects_max_size(tmp_path, monkeypatch):
     big_chunk = b"x" * (512 * 1024)
     session = FakeCurlSession([(200, [big_chunk, big_chunk, big_chunk, big_chunk])])
 
-    import curl_cffi.requests
-
     monkeypatch.setattr("curl_cffi.requests.AsyncSession", lambda *a, **k: session)
 
     file_path = tmp_path / "large.bin"
@@ -193,7 +191,7 @@ async def test_run_subprocess_success():
     from nonebot_plugin_parser.utils import _run_subprocess
 
     # echo 在 Windows 是 cmd 内置，用 python 跨平台
-    returncode, stdout, stderr = await _run_subprocess(["python", "-c", "print('hello')"], timeout=10)
+    returncode, stdout, _stderr = await _run_subprocess(["python", "-c", "print('hello')"], timeout=10)
     assert returncode == 0
     assert b"hello" in stdout
 
@@ -213,7 +211,7 @@ async def test_run_subprocess_nonzero_returncode():
     """返回码非 0 时调用方（exec_ffmpeg_cmd）应抛 RuntimeError。"""
     from nonebot_plugin_parser.utils import _run_subprocess
 
-    returncode, stdout, stderr = await _run_subprocess(["python", "-c", "import sys; sys.exit(1)"], timeout=10)
+    returncode, _stdout, _stderr = await _run_subprocess(["python", "-c", "import sys; sys.exit(1)"], timeout=10)
     assert returncode == 1
 
 
@@ -257,9 +255,9 @@ async def test_convert_video_to_gif_cleans_palette_on_failure(tmp_path, monkeypa
 def test_twitter_repost_depth_limit():
     """twitter _collect_vx 超过 MAX_REPOST_DEPTH 不再递归，截断 repost。"""
     from nonebot_plugin_parser.parsers.x import (
+        MAX_REPOST_DEPTH,
         TwitterParser,
         VxTwitterResponse,
-        MAX_REPOST_DEPTH,
     )
 
     parser = TwitterParser()
@@ -297,8 +295,8 @@ def test_safe_convert_validation_error_to_parse_exception():
     """_safe_convert 把 msgspec.ValidationError 转成 ParseException 带 context。"""
     from msgspec import Struct
 
-    from nonebot_plugin_parser.parsers.bilibili import _safe_convert
     from nonebot_plugin_parser.exception import ParseException
+    from nonebot_plugin_parser.parsers.bilibili import _safe_convert
 
     class Strict(Struct):
         required_field: int
@@ -312,7 +310,7 @@ def test_safe_convert_validation_error_to_parse_exception():
 
 def test_safe_convert_success_passes_through():
     """_safe_convert 正常数据透传，等价于 convert。"""
-    from msgspec import Struct, convert
+    from msgspec import Struct
 
     from nonebot_plugin_parser.parsers.bilibili import _safe_convert
 
@@ -330,11 +328,11 @@ def test_render_height_extension():
     """_ensure_height_enough 在画布不足时扩展，且 close 旧图。"""
     from PIL import Image, ImageDraw
 
+    from nonebot_plugin_parser.parsers.data import Platform, ParseResult
     from nonebot_plugin_parser.renders.common import (
-        CommonRenderer,
         RenderContext,
+        CommonRenderer,
     )
-    from nonebot_plugin_parser.parsers.data import ParseResult, Platform
 
     renderer = CommonRenderer()
     # 模拟一个高度不足的画布
@@ -361,12 +359,12 @@ def test_render_height_extension():
 @pytest.mark.asyncio
 async def test_render_does_not_truncate_long_content():
     """端到端：渲染超长文本不应因画布不足被 crop 截断。"""
-    from nonebot_plugin_parser.renders.common import CommonRenderer
     from nonebot_plugin_parser.parsers.data import (
-        ParseResult,
-        Platform,
         Author,
+        Platform,
+        ParseResult,
     )
+    from nonebot_plugin_parser.renders.common import CommonRenderer
 
     renderer = CommonRenderer()
     renderer.load_resources()
@@ -384,8 +382,9 @@ async def test_render_does_not_truncate_long_content():
     assert len(image_bytes) > 0
 
     # 从字节加载回图片，验证高度足够容纳内容（不是被截断的极小高度）
-    from PIL import Image
     import io
+
+    from PIL import Image
 
     img = Image.open(io.BytesIO(image_bytes))
     # 超长文本应产生较高图片；若被裁剪会异常矮
@@ -500,7 +499,7 @@ def test_get_renderer_caches_instance_per_platform():
 # --------------------------------------------------------------------------- #
 def test_formatted_datetime_is_method_with_fmt_param():
     """formatted_datetime 应是普通方法，支持自定义 fmt（历史误用 @property 带参无法传 fmt）。"""
-    from nonebot_plugin_parser.parsers.data import ParseResult, Platform
+    from nonebot_plugin_parser.parsers.data import Platform, ParseResult
 
     r = ParseResult(platform=Platform("test", "test"), timestamp=1577836800)  # 2020-01-01 UTC
     # 默认格式
@@ -513,7 +512,7 @@ def test_formatted_datetime_is_method_with_fmt_param():
 
 
 def test_formatted_datetime_none_when_no_timestamp():
-    from nonebot_plugin_parser.parsers.data import ParseResult, Platform
+    from nonebot_plugin_parser.parsers.data import Platform, ParseResult
 
     r = ParseResult(platform=Platform("test", "test"), timestamp=None)
     assert r.formatted_datetime() is None
@@ -521,7 +520,7 @@ def test_formatted_datetime_none_when_no_timestamp():
 
 def test_no_legacy_formartted_property():
     """旧拼写 formartted_datetime 不应再作为属性存在（避免回归）。"""
-    from nonebot_plugin_parser.parsers.data import ParseResult, Platform
+    from nonebot_plugin_parser.parsers.data import Platform, ParseResult
 
     r = ParseResult(platform=Platform("test", "test"), timestamp=1577836800)
     # 旧误用：property 访问

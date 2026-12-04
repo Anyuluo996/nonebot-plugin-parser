@@ -1,9 +1,21 @@
 import os
+import tempfile
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from pytest_asyncio import is_async_test
+
+# 测试隔离: 在 nonebot.init 之前为每个 xdist worker 钉死 localstore 根目录,
+# 杜绝单测读写真实数据目录 (api_tasks.db / ytb_cookies.txt / 渲染缓存图)。
+# OS 环境变量优先级高于 .env 文件 (nonebot DotEnvSettingsSource: os.environ
+# 覆盖 dotenv), 且 localstore 仅在 ``localstore_*_dir`` 为 None 时才回退到
+# ``localstore_use_cwd``, 故 .env.test 的 LOCALSTORE_USE_CWD=true 被本块压制。
+# 每 worker 独立目录, 避免 xdist 多进程共享 SQLite 与凭据文件。
+_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "main")
+_LOCALSTORE_ROOT = Path(tempfile.gettempdir()) / f"npp-pytest-{_WORKER}"
+for _name in ("CACHE", "CONFIG", "DATA"):
+    os.environ[f"LOCALSTORE_{_name}_DIR"] = str(_LOCALSTORE_ROOT / _name.lower())
 
 if Path(".env.test").exists():
     os.environ["ENVIRONMENT"] = "test"

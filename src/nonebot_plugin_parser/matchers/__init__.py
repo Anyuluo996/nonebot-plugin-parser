@@ -1,10 +1,16 @@
 """matcher 包入口。
 
 本模块只保留**核心解析调度**与不依赖凭据/点歌/Telegram 登录的基础命令:
-- ``KEYWORD_PARSER_MAP`` 及其访问器 (``get_parser`` / ``get_parser_by_type``)
 - 解析结果缓存 ``_RESULT_CACHE`` 与 ``parser_handler``
 - ``bm`` / ``ym`` / ``blogin`` 命令
-- ``register_parser_matcher`` (启动时按已启用平台注册 keyword matcher)
+- ``register_parser_matcher`` (启动时注册 keyword matcher; 实例化与注册表登记
+  委托 :func:`parsers.registry.register_parser_instances`)
+
+运行态注册表 ``KEYWORD_PARSER_MAP`` 及访问器 (``get_parser`` / ``get_parser_by_type``
+/ ``find_parser_for_url``) 的**定义**已下沉到 :mod:`parsers.registry` 中立模块
+(与 ``platform_switch`` 同一理由：api / failure_retry / parsers.base 需要访问注册表
+但不应反向依赖触发层)；本模块按原符号 re-export 同一对象，外部导入路径与测试
+monkeypatch 点不变。
 
 凭据管理 / 用户授权与黑名单 / Telegram 登录(2FA) / 点歌 等命令已拆到子模块:
 - :mod:`matchers.credential`  网易云/QQ音乐登录登出 + 抖音 ttwid/cookie
@@ -14,14 +20,14 @@
 
 子模块的命令注册(装饰器 / ``_register_*()``)在 import 时即执行, 故本模块末尾
 ``from . import credential, admin, tg_login, music`` 触发注册。
-``music`` 依赖本模块的 ``_send_parse_result`` / ``get_parser_by_type``, 用函数级
-懒导入规避循环; 故 ``from . import music`` 必须在二者定义之后(均位于文件前部, 满足)。
+``music`` 依赖本模块的 ``_send_parse_result`` 与运行态注册表, 用函数级懒导入规避
+循环; 故 ``from . import music`` 必须在二者定义之后(均位于文件前部, 满足)。
 """
 
 import re
 import asyncio
 from copy import deepcopy
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, cast
 
 from nonebot import logger, get_driver, on_command
 from nonebot.params import CommandArg
@@ -36,63 +42,42 @@ from ..utils import LimitedSizeDict
 from .filter import is_tg_authorized, is_platform_enabled
 from ..config import gconfig, pconfig
 from ..helper import UniHelper, UniMessage
-from ..parsers import BaseParser, ParseResult, BilibiliParser
+from ..parsers import ParseResult, BilibiliParser
 from ..renders import get_renderer
-from ..exception import TipException, ParseException
+from ..exception import TipException, IgnoreException
 from ..parse_retry import parse_with_retry
 from ..failure_store import record_failure
+from ..failure_reporter import extract_report_url
 
-
-def _get_enabled_parser_classes() -> list[type[BaseParser]]:
-    disabled_platforms = set(pconfig.disabled_platforms)
-    all_subclass = BaseParser.get_all_subclass()
-    return [_cls for _cls in all_subclass if _cls.platform.name not in disabled_platforms]
-
-
-# 关键词 -> Parser 映射
-KEYWORD_PARSER_MAP: dict[str, BaseParser] = {}
-T = TypeVar("T", bound=BaseParser)
-
-
-def get_parser(keyword: str) -> BaseParser:
-    return KEYWORD_PARSER_MAP[keyword]
-
-
-def get_parser_by_type(parser_type: type[T]) -> T:
-    for parser in KEYWORD_PARSER_MAP.values():
-        if isinstance(parser, parser_type):
-            return parser
-    raise ValueError(f"未找到类型为 {parser_type} 的 parser 实例")
-
-
-def find_parser_for_url(url: str) -> BaseParser | None:
-    """遍历已注册 parser 实例，找第一个 search_url 能匹配该 url 的；无匹配返回 None。
-
-    直接复用 ``KEYWORD_PARSER_MAP`` 里运行态的 parser 实例（与用户消息走的是同一批），
-    而非另起 ``parser_cls()``。这样凭据缓存（如 BilibiliParser._credential）、cookies
-    文件、连接池在主流程与旁路流程（failure_retry 重试 / api 异步任务）间共享，
-    避免重复加载凭据 / 并发写同一 cookies 文件。
-    """
-    for parser in KEYWORD_PARSER_MAP.values():
-        try:
-            parser.search_url(url)  # 不匹配会抛 ParseException
-            return parser
-        except ParseException:
-            continue
-    return None
+if TYPE_CHECKING:
+    # F10 后 parsers 顶层导出的各 XxxParser 类型是 type[BaseParser] | None（导入隔离
+    # 的代价），不含平台专有信息。本模块 bm / ym / blogin 需要平台专有属性，这里仅
+    # 类型检查期引入真实类，供调用点把已收窄的类 cast 回精确类型（运行时零开销）。
+    from ..parsers.youtube import YouTubeParser as _YouTubeParserType
+    from ..parsers.bilibili import BilibiliParser as _BilibiliParserType
+from ..parsers.registry import (
+    KEYWORD_PARSER_MAP as KEYWORD_PARSER_MAP,
+)
+from ..parsers.registry import (
+    get_parser as get_parser,
+)
+from ..parsers.registry import (
+    get_parser_by_type as get_parser_by_type,
+)
+from ..parsers.registry import (
+    find_parser_for_url as find_parser_for_url,
+)
+from ..parsers.registry import (
+    register_parser_instances,
+)
 
 
 @get_driver().on_startup
 def register_parser_matcher():
-    enabled_classes = _get_enabled_parser_classes()
-
-    enabled_platforms = []
-    for _cls in enabled_classes:
-        parser = _cls()
-        enabled_platforms.append(parser.platform.display_name)
-        for keyword, _ in _cls._key_patterns:
-            KEYWORD_PARSER_MAP[keyword] = parser
-    logger.info(f"启用平台: {', '.join(sorted(enabled_platforms))}")
+    """注册 keyword matcher。实例化与注册表登记在 registry.register_parser_instances
+    （幂等，含逐平台实例化失败隔离），本钩子只负责"建 matcher"。
+    """
+    enabled_classes = register_parser_instances()
 
     patterns = [p for _cls in enabled_classes for p in _cls._key_patterns]
     matcher = on_keyword_regex(*patterns)
@@ -124,6 +109,10 @@ _MAX_FALLBACK_NODES = 20
 # 单节点消息发送失败后的重试等待秒数（权衡说明见 _send_parse_result）
 _SEND_RETRY_DELAY = 3.0
 
+# bm / ym 命令里音频被下载层跳过时的用户提示。下载层用 IgnoreException 表示
+# 「超过大小上限 / 源文件为空」——渲染层会静默跳过该媒体，但命令场景没有渲染层兜底
+_AUDIO_SKIPPED_TIP = "音频超过大小限制或源文件为空，已取消下载"
+
 
 def _get_cached_result(cache_key: str) -> ParseResult | None:
     result = _RESULT_CACHE.get(cache_key)
@@ -145,7 +134,15 @@ def _get_cached_result(cache_key: str) -> ParseResult | None:
         return None
 
 
-def _cache_result(cache_key: str, result: ParseResult) -> None:
+def _resolved_keyword(result: ParseResult, entry_keyword: str) -> str:
+    """结果最终执行的 handler keyword；未经 ``BaseParser.parse()`` 的对象回退入口 keyword。"""
+    return getattr(result, "resolved_keyword", None) or entry_keyword
+
+
+def _cache_result(cache_key: str, result: ParseResult, keyword: str | None = None) -> None:
+    if keyword is not None and pconfig.skip_result_cache(keyword):
+        logger.debug(f"短时效内容，跳过结果缓存: {keyword} {cache_key[:80]}")
+        return
     if not result.is_cache_valid():
         logger.debug(f"跳过缓存运行态结果: {cache_key}")
         return
@@ -284,7 +281,11 @@ async def parser_handler(
     try:
         # 4. 获取缓存结果
         cache_key = sr.searched.group(0)
-        result = _get_cached_result(cache_key)
+        # 短时效内容（直播等）不读缓存：重放首帧卡片比回源解析更糟。入口 keyword 命中
+        # 即跳过，顺带省掉一次跨机缓存探测；写入侧另按最终 handler keyword 判定
+        # （b23 短链可能指向直播，入口 keyword 看不出来）。
+        skip_cache = pconfig.skip_result_cache(sr.keyword)
+        result = None if skip_cache else _get_cached_result(cache_key)
 
         if result is None:
             # 5. 执行解析（parse_with_retry 内含：顶层超时兜底 + 解析层即时重试）
@@ -311,12 +312,13 @@ async def parser_handler(
             # try_replay 内部全吞异常返回 None，这里再兜一层 import/调用异常，
             # 与 record_chat_* 同一原则：缓存永不影响聊天链路。
             replay: list[UniMessage[Any]] | None = None
-            try:
-                from .rcache_link import try_replay
+            if not skip_cache:
+                try:
+                    from .rcache_link import try_replay
 
-                replay = await try_replay(cache_key, chat_task_id)
-            except Exception:
-                logger.opt(exception=True).debug("结果缓存重放探测失败（不影响聊天链路）")
+                    replay = await try_replay(cache_key, chat_task_id)
+                except Exception:
+                    logger.opt(exception=True).debug("结果缓存重放探测失败（不影响聊天链路）")
             if replay is not None:
                 sent_flag: list[bool] = []
                 try:
@@ -330,7 +332,12 @@ async def parser_handler(
                             f"缓存重放发送失败(已部分发出) [{parser.platform.display_name}]: "
                             f"{cache_key[:80]} - {send_err!r}"
                         )
-                        record_failure(url=cache_key, platform=parser.platform.name, error=send_error_msg)
+                        record_failure(
+                            url=cache_key,
+                            platform=parser.platform.name,
+                            error=send_error_msg,
+                            report_url=extract_report_url(sr.searched),
+                        )
                         from ..api.chat import record_chat_result
 
                         await record_chat_result(chat_task_id, ok=False, error_kind="send_error", error=send_error_msg)
@@ -380,6 +387,7 @@ async def parser_handler(
                 url=sr.searched.group(0),
                 platform=parser.platform.name,
                 error=send_error_msg,
+                report_url=extract_report_url(sr.searched),
             )
             from ..api.chat import record_chat_result
 
@@ -387,8 +395,8 @@ async def parser_handler(
             await safe_reaction(event, "fail")
             return
 
-        # 7. 缓存解析结果
-        _cache_result(cache_key, result)
+        # 7. 缓存解析结果（直播等短时效内容按最终 handler keyword 跳过）
+        _cache_result(cache_key, result, keyword=_resolved_keyword(result, sr.keyword))
 
         # 8. 聊天任务置成功 + 添加"完成"表情
         from ..api.chat import record_chat_result
@@ -402,7 +410,7 @@ async def parser_handler(
         try:
             from .rcache_link import seed_from_result
 
-            await seed_from_result(result, cache_key, sr.keyword, chat_task_id)
+            await seed_from_result(result, cache_key, _resolved_keyword(result, sr.keyword), chat_task_id)
         except Exception:
             logger.opt(exception=True).debug("种结果缓存失败（不影响聊天链路）")
 
@@ -415,6 +423,19 @@ async def parser_handler(
             await UniMessage(e.message).send()
         except Exception:
             logger.exception("发送 TipException 提示失败")
+        await safe_reaction(event, "done")
+    except IgnoreException as e:
+        # 语义性结果（歌曲不存在 / R18 未开启 / 平台未配置 / 时长超限）：解析器把给用户
+        # 看的文案放在异常里，与 TipException 同待遇 —— 发消息 + done 表情。不记
+        # failure_store（重试无意义），不冒泡成 ERROR。此前它落进下面的通用 except：
+        # 用户只收到 ❌，还被当成故障进了 L2 重试队列。
+        from ..api.chat import record_chat_result
+
+        await record_chat_result(chat_task_id, ok=False, error_kind="ignore", error=e.message)
+        try:
+            await UniMessage(e.message).send()
+        except Exception:
+            logger.exception("发送 IgnoreException 提示失败")
         await safe_reaction(event, "done")
     except Exception as e:
         # 解析失败：记录到日志层（原仅存 failure_store，日志层完全不可见）
@@ -433,6 +454,7 @@ async def parser_handler(
             url=sr.searched.group(0),
             platform=parser.platform.name,
             error=error_msg,
+            report_url=extract_report_url(sr.searched),
         )
         # 聊天任务记录失败原因（error 保留异常详情，供维护者按链接排查）
         from ..api.chat import record_chat_result
@@ -448,6 +470,9 @@ async def parser_handler(
         raise
 
 
+_BILI_UNAVAILABLE_TIP = "B 站解析器当前不可用（导入失败或平台已被关闭）"
+
+
 @on_command("bm", priority=3, block=True, rule=auth.not_blacklisted()).handle()
 @UniHelper.with_reaction
 async def _(message: Message = CommandArg()):
@@ -459,18 +484,31 @@ async def _(message: Message = CommandArg()):
     bvid, page_num = matched.group(1), matched.group(2)
     page_idx = int(page_num) if page_num else 0
 
-    parser = get_parser_by_type(BilibiliParser)
+    # F10 导入隔离后 BilibiliParser 可能为 None（模块导入失败）；先收窄类型，
+    # 平台被关闭（无运行态实例）的情形仍由 get_parser_by_type 的 ValueError 表达
+    bili_cls = BilibiliParser
+    if bili_cls is None:
+        await UniMessage(_BILI_UNAVAILABLE_TIP).finish()
+    bili_cls = cast("type[_BilibiliParserType]", bili_cls)
+    try:
+        parser = get_parser_by_type(bili_cls)
+    except ValueError:
+        await UniMessage(_BILI_UNAVAILABLE_TIP).finish()
 
     _, _, audio_url, audio_backups = await parser.extract_download_urls(bvid=bvid, page_index=page_idx)
     if not audio_url:
         await UniMessage("未找到可下载的音频").finish()
 
-    audio_path = await parser.downloader.download_audio(
-        audio_url,
-        audio_name=f"{bvid}-{page_idx}.mp3",
-        ext_headers=parser.headers,
-        backup_urls=audio_backups,
-    )
+    try:
+        audio_path = await parser.downloader.download_audio(
+            audio_url,
+            audio_name=f"{bvid}-{page_idx}.mp3",
+            ext_headers=parser.headers,
+            backup_urls=audio_backups,
+        )
+    except IgnoreException:
+        await UniMessage(_AUDIO_SKIPPED_TIP).send()
+        return
     await UniMessage(await UniHelper.record_seg(audio_path)).send()
 
     if pconfig.need_upload:
@@ -486,7 +524,15 @@ if YTDLP_DOWNLOADER is not None:
     @UniHelper.with_reaction
     async def _(message: Message = CommandArg()):
         text = message.extract_plain_text()
-        parser = get_parser_by_type(YouTubeParser)
+        # F10 导入隔离后 YouTubeParser 可能为 None（模块导入失败）；先收窄类型
+        yt_cls = YouTubeParser
+        if yt_cls is None:
+            await UniMessage("油管解析器当前不可用（导入失败或平台已被关闭）").finish()
+        yt_cls = cast("type[_YouTubeParserType]", yt_cls)
+        try:
+            parser = get_parser_by_type(yt_cls)
+        except ValueError:
+            await UniMessage("油管解析器当前不可用（导入失败或平台已被关闭）").finish()
         # search_url 不匹配时是抛 ParseException 而非返回 None（原 if not matched
         # 是死分支，垃圾输入直接以未捕获异常冒出，用户无提示）
         from ..parsers.base import ParseException
@@ -498,7 +544,11 @@ if YTDLP_DOWNLOADER is not None:
 
         url = matched.group(0)
 
-        audio_path = await YTDLP_DOWNLOADER.download_audio(url)
+        try:
+            audio_path = await YTDLP_DOWNLOADER.download_audio(url)
+        except IgnoreException:
+            await UniMessage(_AUDIO_SKIPPED_TIP).send()
+            return
         await UniMessage(await UniHelper.record_seg(audio_path)).send()
 
         if pconfig.need_upload:
@@ -507,7 +557,15 @@ if YTDLP_DOWNLOADER is not None:
 
 @on_command("blogin", block=True, permission=auth.private_authorized(auth.BILI_LOGIN)).handle()
 async def _():
-    parser = get_parser_by_type(BilibiliParser)
+    # 同 bm：先收窄 None（导入失败），平台被关闭仍由 ValueError 表达
+    bili_cls = BilibiliParser
+    if bili_cls is None:
+        await UniMessage(_BILI_UNAVAILABLE_TIP + "，无法扫码登录").finish()
+    bili_cls = cast("type[_BilibiliParserType]", bili_cls)
+    try:
+        parser = get_parser_by_type(bili_cls)
+    except ValueError:
+        await UniMessage(_BILI_UNAVAILABLE_TIP + "，无法扫码登录").finish()
     qrcode = await parser.login_with_qrcode()
     await UniMessage(await UniHelper.img_seg(qrcode)).send()
     async for msg in parser.check_qr_state():
@@ -516,7 +574,7 @@ async def _():
 
 # ── 触发子模块命令注册 ──────────────────────────────────────────────
 # credential / admin / tg_login 不依赖本模块内部符号, 可任意顺序导入;
-# music 通过函数级懒导入取用 _send_parse_result / get_parser_by_type(已在上文定义),
+# music 通过函数级懒导入取用 _send_parse_result 与运行态注册表(已在上文定义),
 # 故此处 import 安全。每个子模块在自身 import 时执行 _register_*() / 装饰器注册命令。
 from . import admin, music, tg_login, credential  # noqa: F401
 

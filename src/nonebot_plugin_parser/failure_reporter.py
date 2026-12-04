@@ -5,6 +5,8 @@
 上报本身失败只 log warning，不影响主流程。
 """
 
+import re
+from enum import Enum
 from typing import Any
 
 import httpx
@@ -14,26 +16,55 @@ from .config import pconfig
 from .failure_store import mark_reported
 
 _REPORT_TIMEOUT = 10
+# 与服务端 ReportPayload 的字段长度上限对齐；超长直接截断，免得整条上报被 422 拒收
+_MAX_URL_LEN = 2048
+_MAX_ERROR_LEN = 4096
+
+_ABS_URL_RE = re.compile(r"https?://[^\s<>\"'，。！？]+")
 
 
-async def report_failure_record(record: dict[str, Any]) -> bool:
+def extract_report_url(searched: re.Match[str]) -> str:
+    """消息原文里覆盖命中片段的绝对 URL；取不到（裸 BV 号 / 分享文案）回退命中片段。
+
+    聊天链路记录的 ``url`` 是 handler 正则的 ``group(0)``，多数不含 scheme
+    （``b23.tv/abc``）甚至不含域名（``BV1xx…``）。上报时尽量换成用户贴的完整
+    链接，服务端才能按域名白名单校验。
+    """
+    hit_start, hit_end, hit = searched.start(), searched.end(), searched.group(0)
+    for m in _ABS_URL_RE.finditer(searched.string):
+        if m.start() <= hit_start and hit_end <= m.end():
+            return m.group(0)
+    return hit
+
+
+class ReportOutcome(Enum):
+    """单次上报的结果。调用方（failure_retry）据此决定是否重试。"""
+
+    ACCEPTED = "accepted"  # 服务端已接收，记录已标记 reported
+    REJECTED = "rejected"  # 确定性拒收（403/422 等），重试不会变好
+    TRANSIENT = "transient"  # 限流/服务端故障/网络异常，下一轮再试
+    SKIPPED = "skipped"  # 未启用或未配置
+
+
+async def report_failure_record(record: dict[str, Any]) -> ReportOutcome:
     """上报单条失败记录到远程服务器。
 
-    Returns:
-        True: 上报成功（并标记 mark_reported）
-        False: 未启用/配置不全/上报失败
+    旧实现对任何非 200 都只返回 False，调用方随即 ``mark_reported`` —— 服务端
+    一次 429 或重启就让这条记录永久丢失。现在把「发不出去」和「被拒收」分开，
+    暂时性失败由调用方记次数后重试。
     """
     if not pconfig.failure_report_enabled:
-        return False
+        return ReportOutcome.SKIPPED
     url = pconfig.failure_report_url
     if not url:
         logger.warning("失败上报已启用但 url 未配置，跳过")
-        return False
+        return ReportOutcome.SKIPPED
 
+    report_url = record.get("report_url") or record.get("url") or ""
     payload = {
-        "url": record.get("url"),
+        "url": report_url[:_MAX_URL_LEN],
         "platform": record.get("platform"),
-        "error": record.get("error"),
+        "error": (record.get("error") or "")[:_MAX_ERROR_LEN],
         "first_seen": record.get("first_seen"),
         "last_seen": record.get("last_seen"),
         "count": record.get("count", 1),
@@ -43,10 +74,16 @@ async def report_failure_record(record: dict[str, Any]) -> bool:
     try:
         async with httpx.AsyncClient(timeout=_REPORT_TIMEOUT) as client:
             resp = await client.post(url.rstrip("/") + "/api/report", json=payload)
-        if resp.status_code == 200:
-            mark_reported(record.get("url", ""))
-            return True
-        logger.warning(f"失败上报 HTTP {resp.status_code}")
     except Exception as e:
         logger.warning(f"失败上报异常（不影响主流程）: {e}")
-    return False
+        return ReportOutcome.TRANSIENT
+
+    status = resp.status_code
+    if 200 <= status < 300:
+        mark_reported(record.get("url", ""))
+        return ReportOutcome.ACCEPTED
+    if status == 429 or status == 408 or status >= 500:
+        logger.warning(f"失败上报 HTTP {status}（暂时性，稍后重试）")
+        return ReportOutcome.TRANSIENT
+    logger.warning(f"失败上报 HTTP {status}（服务端拒收，不再重试）")
+    return ReportOutcome.REJECTED

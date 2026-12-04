@@ -7,7 +7,8 @@
 - 上限 MAX_FAILURES 条：超过时淘汰 last_seen 最旧的
 - L1：record_failure 记录（matchers except 分支调用）
 - L2：重试状态机 retries/reported，由 failure_retry 定时 job 驱动
-- L3：reported 标记，由 failure_reporter 上报后置位
+- L3：重试耗尽后由 failure_reporter 上报；暂时性故障记在 report_attempts 上，
+  reported 置位代表该记录已终结（上报成功 / 被拒收 / 放弃）
 """
 
 import time
@@ -41,12 +42,15 @@ def _save() -> None:
     atomic_write_json(_FAILURES_PATH, _failures)
 
 
-def record_failure(url: str, platform: str, error: str) -> None:
+def record_failure(url: str, platform: str, error: str, *, report_url: str | None = None) -> None:
     """L1：记录一条解析失败。
 
     URL 已存在则更新 last_seen + count+1（重置 retries/reported，给重试新机会）；
     不存在则新增，超 MAX_FAILURES 淘汰最旧。
     记录本身失败只 log warning，不抛异常（不阻断主解析流程）。
+
+    ``report_url`` 是 L3 上报用的链接：``url`` 在聊天链路上是正则命中的片段
+    （可能是裸 BV 号），上报时优先用消息原文里覆盖它的绝对 URL。未传则上报 ``url``。
     """
     try:
         now = int(time.time())
@@ -58,6 +62,11 @@ def record_failure(url: str, platform: str, error: str) -> None:
             # 用户重新触发了同一链接 → 重置重试状态，给 L2 新的重试机会
             existing["retries"] = 0
             existing["reported"] = False
+            existing["report_attempts"] = 0
+            # 旧记录（上报改造前落盘的）缺 report_url，补齐后再按本次传入值更新
+            existing.setdefault("report_url", url)
+            if report_url:
+                existing["report_url"] = report_url
         else:
             _failures[url] = {
                 "url": url,
@@ -68,6 +77,8 @@ def record_failure(url: str, platform: str, error: str) -> None:
                 "count": 1,
                 "retries": 0,
                 "reported": False,
+                "report_url": report_url or url,
+                "report_attempts": 0,
             }
             # 超限淘汰 last_seen 最旧的
             if len(_failures) > MAX_FAILURES:
@@ -106,12 +117,37 @@ def mark_retried(url: str, error: str) -> None:
 
 
 def mark_reported(url: str) -> None:
-    """L3：标记已上报。reported=True + 刷盘。"""
+    """L3：标记已上报。reported=True + 刷盘。
+
+    ``reported=True`` 同时是记录的终态标记：上报成功、服务端确定性拒收、重试耗尽
+    但上报未启用，以及 L2 遇到语义异常，都经它让 ``get_retryable_failures`` 不再返回该记录。
+    """
     rec = _failures.get(url)
     if not rec:
         return
     rec["reported"] = True
     _save()
+
+
+def get_unreported_failures(max_retries: int) -> list[dict[str, Any]]:
+    """L3：重试已耗尽（retries>=max）且尚未上报成功的记录，按 first_seen 从旧到新。
+
+    与 ``get_retryable_failures`` 一样返回浅拷贝。没耗尽的记录不在此列：
+    还没到上报时机。
+    """
+    pending = [dict(r) for r in _failures.values() if not r.get("reported", False)]
+    exhausted = [r for r in pending if int(r.get("retries", 0)) >= max_retries]
+    return sorted(exhausted, key=lambda r: r.get("first_seen", 0))
+
+
+def mark_report_failed(url: str) -> int:
+    """L3：一次上报未成功（暂时性故障）。report_attempts++，返回累计次数。"""
+    rec = _failures.get(url)
+    if not rec:
+        return 0
+    rec["report_attempts"] = int(rec.get("report_attempts", 0)) + 1
+    _save()
+    return rec["report_attempts"]
 
 
 def mark_success(url: str) -> None:

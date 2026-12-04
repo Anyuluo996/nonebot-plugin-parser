@@ -14,7 +14,11 @@ import pytest
 
 
 def _make_stub(platform_name: str = "douyin"):
-    """构造可编程失败的 stub parser（_abstract_parser=True 不污染 _registry）。"""
+    """构造可编程失败的 stub parser（_abstract_parser=True 不污染 _registry）。
+
+    F11 后重试策略挂在 parser 侧（``should_retry``），stub 覆写同款 B 站 -352 平台
+    策略，让 test_bili_352_not_retried 继续按原断言验证 parse_retry 的不重试分支。
+    """
     from nonebot_plugin_parser.exception import ParseException
     from nonebot_plugin_parser.parsers.base import Platform, BaseParser, PlatformEnum, handle
 
@@ -29,6 +33,13 @@ def _make_stub(platform_name: str = "douyin"):
         fail_times: int = 0  # 前 N 次抛 ParseException（999 = 永远失败）
         exc: Exception | None = None  # 非 None 时优先抛该异常
         hang: float = 0.0  # >0 时每次解析先 sleep 该秒数（制造超时）
+
+        @classmethod
+        def should_retry(cls, exc: Exception) -> bool:
+            from bilibili_api.exceptions import ResponseCodeException
+
+            # 与 BilibiliParser 同款策略：-352 是分钟级风控窗口，秒级退避无意义
+            return not (isinstance(exc, ResponseCodeException) and exc.code == -352)
 
         @handle("stub", r"stub\.example/\w+")
         async def _parse(self, searched: re.Match[str]):

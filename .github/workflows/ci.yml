@@ -11,6 +11,10 @@ on:
       - ".github/**"
       - "uv.lock"
       - "pyproject.toml"
+      - ".pre-commit-config.yaml"
+      - "typos.toml"
+      - "renovate.json"
+      - "deploy/**"
 
 # 最小权限默认值：未显式声明 permissions 的 job 只读仓库内容
 # （test / test-render 各自声明的更大权限会覆盖本默认值）
@@ -21,6 +25,7 @@ jobs:
   prek:
     name: Prek
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: j178/prek-action@v2
@@ -28,9 +33,36 @@ jobs:
   typos:
     name: Typos
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       - uses: crate-ci/typos@master
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UV_NO_SYNC: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.12"
+          # 与 .pre-commit-config.yaml 的 uv 钩子同一版本, 避免双工具链漂移
+          version: "0.13.5"
+
+      - name: Install Dependencies
+        run: uv sync --locked
+
+      - name: Ruff Check
+        run: uv run ruff check src tests/others tests/parsers tests/renders
+
+      - name: Ruff Format Check
+        run: uv run ruff format --check src tests/others tests/parsers tests/renders
 
   basedpyright:
     name: BasedPyright
@@ -44,7 +76,7 @@ jobs:
         with:
           enable-cache: true
           python-version: 3.12
-          version: "latest"
+          version: "0.13.5"
 
       - name: Install Dependencies
         run: uv sync --locked
@@ -61,6 +93,7 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       id-token: write
       contents: read
@@ -93,7 +126,7 @@ jobs:
         with:
           enable-cache: true
           python-version: ${{ env.PYTHON }}
-          version: "latest"
+          version: "0.13.5"
 
       - name: Install Dependencies
         run: uv sync --locked
@@ -110,6 +143,7 @@ jobs:
           report_type: "test_results"
 
       - name: Upload coverage to Codecov
+        if: ${{ !cancelled() }}
         uses: codecov/codecov-action@v7
         with:
           env_vars: PYTHON
@@ -122,6 +156,7 @@ jobs:
   test-render:
     name: Test Render
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     permissions:
       id-token: write
       issues: write
@@ -144,7 +179,7 @@ jobs:
         with:
           enable-cache: true
           python-version: ${{ env.PYTHON }}
-          version: "latest"
+          version: "0.13.5"
 
       - name: Install Dependencies
         run: uv sync --locked
@@ -175,6 +210,7 @@ jobs:
           report_type: "test_results"
 
       - name: Upload coverage to Codecov
+        if: ${{ !cancelled() }}
         uses: codecov/codecov-action@v7
         with:
           env_vars: PYTHON

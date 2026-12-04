@@ -174,9 +174,10 @@ defineConstant = { PYDANTIC_V2 = true }
 venvPath = "."
 venv = ".venv"
 include = ["src"]
-# 与 [tool.ruff] extend-exclude 对齐：tests/ 根目录下是开发期手动调试/对比脚本
-# （非 CI pytest 目标，CI 只跑 tests/parsers|others|renders 子目录），排除以避免
-# 大量调试代码的类型噪声干扰 BasedPyright 检查。
+# tests/ 根目录下的历史调试脚本（见 [tool.ruff] extend-exclude 的说明，集合由
+# tests/others/test_repo_hygiene.py 冻结）排除类型检查，避免大量调试代码的
+# 类型噪声干扰 BasedPyright；CI 只收集 tests/others|renders 子目录的 pytest。
+# 此处 pyright 的 glob 语义 `*` 不跨目录层级，与 ruff 不同，无需展开成文件列表。
 exclude = ["tests/*.py", "**/__pycache__"]
 executionEnvironments = [
   { root = "./tests", extraPaths = [
@@ -207,9 +208,26 @@ markers = [
 
 [tool.ruff]
 line-length = 120
-# tests/ 根目录下是开发期手动调试/对比脚本（非 CI pytest 目标，
-# CI 只跑 tests/parsers|others|renders 子目录），完全排除 lint/format
-extend-exclude = ["tests/*.py"]
+# tests/ 根目录下的 14 个历史调试脚本（非 CI pytest 目标，集合由
+# tests/others/test_repo_hygiene.py 冻结）排除在 lint/format 外。
+# 注意必须显式列出文件路径：ruff 的 glob `*` 会跨目录层级，
+# 写 `tests/*.py` 会把 tests/others|parsers|renders 一起排除掉。
+extend-exclude = [
+  "tests/test_b23_short_link.py",
+  "tests/test_bilibili_api.py",
+  "tests/test_bilibili_api_direct.py",
+  "tests/test_bilibili_compare.py",
+  "tests/test_bilibili_curl.py",
+  "tests/test_bilibili_opus.py",
+  "tests/test_bilibili_stability.py",
+  "tests/test_complete_pipeline.py",
+  "tests/test_conversion_render.py",
+  "tests/test_pipeline_fixed.py",
+  "tests/test_real_render.py",
+  "tests/test_twitter_gif_detection.py",
+  "tests/test_twitter_gif_real.py",
+  "tests/test_url_1159504791855955984.py",
+]
 
 [tool.ruff.format]
 line-ending = "lf"

@@ -78,9 +78,7 @@ async def test_single_image_no_forward():
 
     segs = _flatten(messages)
     assert len(messages) == 1, f"单图应只生成 1 条消息, 实际 {len(messages)}"
-    assert not any(
-        type(seg).__name__ == "Reference" for seg in segs
-    ), "单图不应合并转发"
+    assert not any(type(seg).__name__ == "Reference" for seg in segs), "单图不应合并转发"
     assert len(segs) == 1, f"单图消息应只含 1 个段, 实际 {len(segs)}"
 
 
@@ -95,9 +93,7 @@ async def test_single_video_no_forward():
 
     segs = _flatten(messages)
     assert len(messages) == 1, f"单视频应只生成 1 条消息, 实际 {len(messages)}"
-    assert not any(
-        type(seg).__name__ == "Reference" for seg in segs
-    ), "单视频不应合并转发"
+    assert not any(type(seg).__name__ == "Reference" for seg in segs), "单视频不应合并转发"
 
 
 @pytest.mark.asyncio
@@ -111,9 +107,7 @@ async def test_single_dynamic_no_forward():
 
     segs = _flatten(messages)
     assert len(messages) == 1, f"单实况应只生成 1 条消息, 实际 {len(messages)}"
-    assert not any(
-        type(seg).__name__ == "Reference" for seg in segs
-    ), "单实况不应合并转发"
+    assert not any(type(seg).__name__ == "Reference" for seg in segs), "单实况不应合并转发"
 
 
 @pytest.mark.asyncio
@@ -145,9 +139,7 @@ async def test_multiple_dynamics_uses_forward():
     messages = [m async for m in renderer.render_contents(result)]
 
     segs = _flatten(messages)
-    assert any(
-        type(seg).__name__ == "Reference" for seg in segs
-    ), "多实况应合并转发"
+    assert any(type(seg).__name__ == "Reference" for seg in segs), "多实况应合并转发"
 
 
 @pytest.mark.asyncio

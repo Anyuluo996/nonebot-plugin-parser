@@ -26,7 +26,7 @@ from .. import music_order, music_render, music_search
 from ..config import pconfig
 from ..helper import UniHelper, UniMessage
 from ..parsers import NCMParser, BaseParser, KuGouParser
-from ..exception import TipException
+from ..exception import TipException, IgnoreException
 
 # 服务别名 → platform 标识 (网易云/wyy 同义, 酷狗/kg 同义, qq 唯一)
 _SERVICE_ALIASES: dict[str, music_search.PlatformName] = {
@@ -246,6 +246,15 @@ async def _music_select(matcher: Matcher, session: Session = UniSession()):
             await UniMessage(e.message).send()
         except Exception:
             logger.exception("发送 TipException 提示失败")
+        await safe_reaction(event, "done")
+    except IgnoreException as e:
+        # 语义性结果（未找到该歌曲 / 短链解析不出 id）：解析器把给用户看的文案放在
+        # 异常里，与 TipException 同待遇。此前它落进下面的通用 except，用户只看到
+        # 「解析失败,请稍后重试」。候选不清，用户可改选其它序号。
+        try:
+            await UniMessage(e.message).send()
+        except Exception:
+            logger.exception("发送 IgnoreException 提示失败")
         await safe_reaction(event, "done")
     except Exception:
         logger.exception("点歌选择解析失败")

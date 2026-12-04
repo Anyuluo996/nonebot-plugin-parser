@@ -172,9 +172,18 @@ async def _run(task_id: str, url_norm: str, parser: "BaseParser", keyword: str, 
                 logger.info(
                     f"api 任务解析成功: task={task_id[:8]}… platform={parser.platform.name} staged={len(staged)}"
                 )
-                # 写结果缓存（完整成功才入缓存；降级产物由 put 内部跳过）。整体
-                # 吞异常：缓存只是加速，绝不影响解析结果交付
-                await rcache.put(url_norm, payload, staged, staged_bytes, task_id, keyword, degraded=degraded)
+                # 写结果缓存（完整成功才 put；降级产物由 put 内部跳过）。整体吞异常：
+                # 缓存只是加速，绝不影响解析结果交付。短时效判定用最终 handler keyword
+                # ——入口 keyword 可能是 b23 短链，实际指向直播
+                await rcache.put(
+                    url_norm,
+                    payload,
+                    staged,
+                    staged_bytes,
+                    task_id,
+                    result.resolved_keyword or keyword,
+                    degraded=degraded,
+                )
     except TipException as e:
         # Tip 是设计为用户可见的语义性提示（已下架/需登录等），原文案可安全返回
         await store.set_failed(task_id, "tip", e.message)

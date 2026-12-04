@@ -170,8 +170,8 @@ async def test_parser_handler_send_failure_recorded_as_send_phase(monkeypatch):
 
     recorded: dict = {}
 
-    def fake_record_failure(url: str, platform: str, error: str):
-        recorded.update(url=url, platform=platform, error=error)
+    def fake_record_failure(url: str, platform: str, error: str, **kwargs):
+        recorded.update(url=url, platform=platform, error=error, report_url=kwargs.get("report_url"))
 
     async def fake_reaction(*_args, **_kwargs):
         return None
@@ -197,6 +197,9 @@ async def test_parser_handler_send_failure_recorded_as_send_phase(monkeypatch):
 
     assert recorded.get("platform") == "bilibili"
     assert recorded.get("error", "").startswith("发送段"), f"应以「发送段」标记, 实际 {recorded.get('error')!r}"
+    # 上报链接取消息原文里的绝对 URL（记录键仍是匹配片段）
+    assert recorded.get("url") == "bilibili.com/video/BV1xx411c7mD"
+    assert recorded.get("report_url") == text
 
 
 # ── 聊天任务入库接入(parser_handler → api.chat) ──────────────────────

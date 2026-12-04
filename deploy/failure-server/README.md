@@ -43,8 +43,22 @@ server {
 ```
 PARSER_FAILURE_REPORT_ENABLED=true
 PARSER_FAILURE_REPORT_URL=https://your-domain.com
-PARSER_FAILURE_REPORT_KEY=<openssl rand -hex 32 生成的值，与服务器 .env 的 API_KEY 一致>
 ```
+
+上报端点是公开的，插件侧不需要 key；`API_KEY` 只用于本服务器的读端点。
+
+## 上报内容与校验
+
+插件在失败链接重试耗尽后上报（每轮最多 2 条，低于服务端限流）。`url` 字段尽量取
+消息原文里的完整链接；用户只发了裸 BV 号、`favlist?fid=` 或分享文案时，上报的就是
+这段匹配片段，没有域名。服务端的校验顺序：
+
+1. `platform` 必须是已知平台（否则 422）
+2. `url` 能判定出域名时必须命中白名单（否则 403）；判定不出域名的形态靠上一条与限流兜底
+3. 每 IP 每分钟 5 条（否则 429）
+
+插件侧对 429 / 5xx / 网络故障会在下一轮重试上报，对 403 / 422 这类确定性拒收直接
+放弃并打 ERROR 日志。新增平台时记得同步 `server.py` 的 `ALLOWED_DOMAINS`。
 
 ## 端点
 

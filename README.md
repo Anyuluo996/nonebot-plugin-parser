@@ -694,3 +694,11 @@ real_url = await self.get_redirect_url(
 [nonebot-plugin-resolver](https://github.com/zhiyu1998/nonebot-plugin-resolver)
 [parse-video-py](https://github.com/wujunwei928/parse-video-py)
 [nonebot-plugin-parser-lite](https://github.com/sokoko-org/nonebot-plugin-parser-lite) — 本项目的知乎、网易云、酷狗、酷我、汽水音乐、虎扑、酷安、LOFTER、堆糖、BUFF 平台解析器移植自此项目，特此致谢。
+
+## 📄 许可与第三方声明
+
+本项目按 [MIT](LICENSE) 许可发布。
+
+`src/nonebot_plugin_parser/parsers/douyin/_abogus.py`（抖音 `a_bogus` 签名）为 GPL-3.0 来源代码（源自 [JoeanAmier/TikTokDownloader](https://github.com/JoeanAmier/TikTokDownloader)，经 [Evil0ctal/Douyin_TikTok_Download_API](https://github.com/Evil0ctal/Douyin_TikTok_Download_API) 转手），随本包分发：GPL-3.0 全文见 [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt)。
+
+仓库内其余第三方代码与资产的来源与署名详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

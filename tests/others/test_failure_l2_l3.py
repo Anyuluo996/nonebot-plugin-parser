@@ -5,6 +5,8 @@ failure_store 扩展字段测试 + failure_reporter / failure_retry 的状态机
 ``test_failure_report_contract.py``。
 """
 
+from typing import ClassVar
+
 import pytest
 
 
@@ -190,7 +192,7 @@ def _use_fake_http(monkeypatch, status_code=200, exc=None):
     class _Client:
         status_code = code
         raise_exc = failure
-        payloads: list[dict] = []
+        payloads: ClassVar[list[dict]] = []
 
         def __init__(self, *a, **kw):
             pass
@@ -364,7 +366,7 @@ def test_extract_report_url():
 
 
 @pytest.fixture
-def _retry_env(monkeypatch, tmp_path):
+def retry_env(monkeypatch, tmp_path):
     """上报已启用 + 全新 store；返回 (failure_retry 模块, failure_store 模块)。"""
     from nonebot_plugin_parser import failure_retry as fr
     from nonebot_plugin_parser.config import Config
@@ -377,9 +379,9 @@ def _retry_env(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_report_pass_transient_keeps_record_for_next_round(monkeypatch, _retry_env):
+async def test_report_pass_transient_keeps_record_for_next_round(monkeypatch, retry_env):
     """暂时性失败：记录保持未上报、尝试次数 +1，下一轮继续。"""
-    fr, fs = _retry_env
+    fr, fs = retry_env
     _exhaust(fs, "u1")
     reported: list[str] = []
 
@@ -399,8 +401,8 @@ async def test_report_pass_transient_keeps_record_for_next_round(monkeypatch, _r
 
 
 @pytest.mark.asyncio
-async def test_report_pass_accepted_closes_record(monkeypatch, _retry_env):
-    fr, fs = _retry_env
+async def test_report_pass_accepted_closes_record(monkeypatch, retry_env):
+    fr, fs = retry_env
     _exhaust(fs, "u1")
 
     async def _accepted(record):
@@ -414,9 +416,9 @@ async def test_report_pass_accepted_closes_record(monkeypatch, _retry_env):
 
 
 @pytest.mark.asyncio
-async def test_report_pass_rejected_gives_up_immediately(monkeypatch, _retry_env):
+async def test_report_pass_rejected_gives_up_immediately(monkeypatch, retry_env):
     """确定性拒收（403/422）：立即终结，不再占后续轮次。"""
-    fr, fs = _retry_env
+    fr, fs = retry_env
     _exhaust(fs, "u1")
     reported: list[str] = []
 
@@ -434,9 +436,9 @@ async def test_report_pass_rejected_gives_up_immediately(monkeypatch, _retry_env
 
 
 @pytest.mark.asyncio
-async def test_report_pass_gives_up_after_max_attempts(monkeypatch, _retry_env):
+async def test_report_pass_gives_up_after_max_attempts(monkeypatch, retry_env):
     """连续暂时性失败达到上限后放弃，避免一条坏记录永远占着上报额度。"""
-    fr, fs = _retry_env
+    fr, fs = retry_env
     monkeypatch.setattr(fr, "_MAX_REPORT_ATTEMPTS", 3)
     _exhaust(fs, "u1")
     reported: list[str] = []
@@ -456,9 +458,9 @@ async def test_report_pass_gives_up_after_max_attempts(monkeypatch, _retry_env):
 
 
 @pytest.mark.asyncio
-async def test_report_pass_caps_reports_per_run(monkeypatch, _retry_env):
+async def test_report_pass_caps_reports_per_run(monkeypatch, retry_env):
     """每轮最多上报 2 条：低于服务端 5 条/分钟/IP 的限流，双实例同出口 IP 仍留余量。"""
-    fr, fs = _retry_env
+    fr, fs = retry_env
     for i in range(5):
         _exhaust(fs, f"u{i}")
     reported: list[str] = []
@@ -481,9 +483,9 @@ async def test_report_pass_caps_reports_per_run(monkeypatch, _retry_env):
 
 
 @pytest.mark.asyncio
-async def test_report_pass_skipped_when_not_configured(monkeypatch, _retry_env):
+async def test_report_pass_skipped_when_not_configured(monkeypatch, retry_env):
     """未启用 / 未配置 url：不上报，记录原样保留。"""
-    fr, fs = _retry_env
+    fr, fs = retry_env
     from nonebot_plugin_parser.config import Config
 
     _exhaust(fs, "u1")
@@ -501,9 +503,9 @@ async def test_report_pass_skipped_when_not_configured(monkeypatch, _retry_env):
 
 
 @pytest.mark.asyncio
-async def test_report_pass_skipped_when_retry_disabled(monkeypatch, _retry_env):
+async def test_report_pass_skipped_when_retry_disabled(monkeypatch, retry_env):
     """max=0（关闭重试）时上报也不参与：与改造前一致，不让每条新失败跳过重试直接上报。"""
-    fr, fs = _retry_env
+    fr, fs = retry_env
     from nonebot_plugin_parser.config import Config
 
     monkeypatch.setattr(Config, "failure_retry_max", property(lambda self: 0))
@@ -534,9 +536,9 @@ class _StubFailingParser:
 
 
 @pytest.mark.asyncio
-async def test_retry_exhausted_leaves_record_for_report_pass(monkeypatch, _retry_env):
+async def test_retry_exhausted_leaves_record_for_report_pass(monkeypatch, retry_env):
     """上报已启用：重试耗尽后保持 reported=False，交给 _report_pass；不再内联上报。"""
-    fr, fs = _retry_env
+    fr, fs = retry_env
     fs.record_failure("https://example.com/x", "test", "initial err")
     monkeypatch.setattr(fr, "_find_parser_for_url", lambda url: _StubFailingParser())
 
@@ -551,9 +553,9 @@ async def test_retry_exhausted_leaves_record_for_report_pass(monkeypatch, _retry
 
 
 @pytest.mark.asyncio
-async def test_retry_exhausted_closes_record_when_reporting_off(monkeypatch, _retry_env):
+async def test_retry_exhausted_closes_record_when_reporting_off(monkeypatch, retry_env):
     """上报未启用：重试耗尽即标记 reported 终止，否则每轮扫描都白跑。"""
-    fr, fs = _retry_env
+    fr, fs = retry_env
     from nonebot_plugin_parser.config import Config
 
     monkeypatch.setattr(Config, "failure_report_enabled", property(lambda self: False))
@@ -568,9 +570,9 @@ async def test_retry_exhausted_closes_record_when_reporting_off(monkeypatch, _re
 
 
 @pytest.mark.asyncio
-async def test_retry_one_uses_report_url_to_locate_parser(monkeypatch, _retry_env):
+async def test_retry_one_uses_report_url_to_locate_parser(monkeypatch, retry_env):
     """url 是不含域名的匹配片段时，用 report_url（消息原文里的绝对 URL）定位 parser。"""
-    fr, fs = _retry_env
+    fr, fs = retry_env
     fs.record_failure("favlist?fid=1", "bilibili", "err", report_url="https://www.bilibili.com/video/BV1xx411c7mD")
     looked: list[str] = []
     located = []
@@ -593,9 +595,9 @@ async def test_retry_one_uses_report_url_to_locate_parser(monkeypatch, _retry_en
 
 
 @pytest.mark.asyncio
-async def test_retry_one_falls_back_to_record_url(monkeypatch, _retry_env):
+async def test_retry_one_falls_back_to_record_url(monkeypatch, retry_env):
     """report_url 定位不到时回退原 url（裸 BV 号等两者相同的场景）。"""
-    fr, fs = _retry_env
+    fr, fs = retry_env
     fs.record_failure("BV1xx411c7mD", "bilibili", "err")
 
     def _find(url):
@@ -608,9 +610,9 @@ async def test_retry_one_falls_back_to_record_url(monkeypatch, _retry_env):
 
 
 @pytest.mark.asyncio
-async def test_run_failure_retry_always_runs_report_pass(monkeypatch, _retry_env):
+async def test_run_failure_retry_always_runs_report_pass(monkeypatch, retry_env):
     """没有可重试项时也要走上报轮次：上一轮被限流的记录正等着这一轮。"""
-    fr, fs = _retry_env
+    fr, fs = retry_env
     from nonebot_plugin_parser.config import Config
 
     monkeypatch.setattr(Config, "failure_retry_enabled", property(lambda self: True))

@@ -4,9 +4,9 @@
 窗口内命中结果缓存的请求会引用已删除的文件；注释还把每天 01:00 的 job 写成「每小时」。
 """
 
-import inspect
 import os
 import time
+import inspect
 
 
 def _make_old(path, age_seconds=3600):
@@ -73,4 +73,5 @@ def test_cron_schedule_is_daily():
     job = next((j for j in plugin.scheduler.get_jobs() if j.id == "parser-clean-local-cache"), None)
     assert job is not None, "清理 job 未注册"
     trigger = str(job.trigger)
-    assert "hour='1'" in trigger and "minute='0'" in trigger
+    assert "hour='1'" in trigger
+    assert "minute='0'" in trigger

@@ -174,8 +174,8 @@ def test_every_registered_keyword_is_covered(server):
 
 def test_real_handler_matches_are_accepted(server):
     """每个 handler：真实规则匹配 → extract_report_url → POST 真实服务端，必须 200。"""
-    from nonebot_plugin_parser.failure_reporter import extract_report_url
     from nonebot_plugin_parser.parsers import BaseParser
+    from nonebot_plugin_parser.failure_reporter import extract_report_url
 
     rejected: list[str] = []
     checked = 0
@@ -266,7 +266,7 @@ def test_rejected_does_not_consume_rate_quota(server):
     """403 在限流之前返回，不消耗额度：连续 10 次 403 之后合法上报仍是 200。"""
     for _ in range(10):
         assert _post(server, "https://evil.example/x").status_code == 403
-    module, client = server
+    _module, client = server
     for _ in range(10):
         # 不清桶：若 403 消耗额度，第 6 次起就会变成 429
         resp = client.post("/api/report", json={"url": "https://evil.example/x", "platform": "bilibili", "error": "e"})
@@ -280,7 +280,9 @@ def test_rate_limit_and_client_budget(server):
     module, client = server
     module._rate_buckets.clear()
     codes = [
-        client.post("/api/report", json={"url": f"https://b23.tv/rl{i}", "platform": "bilibili", "error": "e"}).status_code
+        client.post(
+            "/api/report", json={"url": f"https://b23.tv/rl{i}", "platform": "bilibili", "error": "e"}
+        ).status_code
         for i in range(6)
     ]
     assert codes == [200] * 5 + [429]

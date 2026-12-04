@@ -69,7 +69,7 @@ async def _decide(permission, session) -> bool:
 
 
 @pytest.fixture
-def _auth(monkeypatch):
+def auth_mod(monkeypatch):
     from nonebot_plugin_parser.matchers import auth
 
     # 只验证 private_authorized 的组合逻辑；is_authorized 自身的判定链另有测试
@@ -87,16 +87,23 @@ def _auth(monkeypatch):
         (_STRANGER, True, False),  # T-F09-5
         (_STRANGER, False, False),
     ],
-    ids=["superuser-group", "superuser-private", "authorized-private", "authorized-group", "stranger-private", "stranger-group"],
+    ids=[
+        "superuser-group",
+        "superuser-private",
+        "authorized-private",
+        "authorized-group",
+        "stranger-private",
+        "stranger-group",
+    ],
 )
-async def test_private_authorized_current_semantics(_auth, who, private, expected):
-    permission = _auth.private_authorized(_ITEM)
+async def test_private_authorized_current_semantics(auth_mod, who, private, expected):
+    permission = auth_mod.private_authorized(_ITEM)
     assert await _decide(permission, _session(who, private=private)) is expected
 
 
-async def test_private_authorized_requires_scene_and_user(_auth):
+async def test_private_authorized_requires_scene_and_user(auth_mod):
     """拿不到 scene / user 的会话一律拒绝（通用 checker 的防御分支）。"""
-    permission = _auth.private_authorized(_ITEM)
+    permission = auth_mod.private_authorized(_ITEM)
 
     class _NoScene:
         user = type("U", (), {"id": _AUTHORIZED})()
@@ -108,8 +115,9 @@ async def test_private_authorized_requires_scene_and_user(_auth):
     assert await _decide(permission, _NoUser()) is False
 
 
-def test_docstring_matches_behavior(_auth):
+def test_docstring_matches_behavior(auth_mod):
     """docstring 不得再写成与行为相反的「群聊一律拒绝」。"""
-    doc = _auth.private_authorized.__doc__ or ""
+    doc = auth_mod.private_authorized.__doc__ or ""
     assert "群聊一律拒绝" not in doc
-    assert "SUPERUSER" in doc and "群聊" in doc, "应写明 SUPERUSER 在群聊同样放行"
+    assert "SUPERUSER" in doc, "应写明 SUPERUSER 在群聊同样放行"
+    assert "群聊" in doc

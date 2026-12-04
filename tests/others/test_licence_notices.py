@@ -16,9 +16,7 @@ def test_gpl_licence_text_exists() -> None:
     # 逐字文本的起止标志, 与 gnu.org 发布的版本一致
     assert text.startswith("                    GNU GENERAL PUBLIC LICENSE")
     assert "Version 3, 29 June 2007" in text
-    assert text.rstrip().endswith(
-        "<https://www.gnu.org/licenses/why-not-lgpl.html>."
-    )
+    assert text.rstrip().endswith("<https://www.gnu.org/licenses/why-not-lgpl.html>.")
 
 
 def test_third_party_notices_mentions_abogus() -> None:

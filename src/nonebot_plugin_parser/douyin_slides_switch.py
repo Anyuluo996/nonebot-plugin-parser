@@ -14,23 +14,38 @@ from nonebot import logger
 from nonebot_plugin_uninfo import Session
 
 from .config import pconfig
-from .persist import load_json_or, atomic_write_json
+from .persist import JsonStore
 from .platform_switch import get_group_key
 
 _LEGACY_GROUPS_PATH = pconfig.data_dir / "douyin_slides_legacy.json"
 
 
-def load_legacy_groups() -> set[str]:
-    """加载开启逐项发送模式的群组；文件不存在或损坏时返回空（全部走合成模式）。"""
-    data: Any = load_json_or(_LEGACY_GROUPS_PATH, [], context="抖音图文模式持久化")
+def _normalize_legacy_groups(data: Any) -> set[str]:
     if not isinstance(data, list):
         return set()
     return {str(x) for x in data}
 
 
+# 绑定模块级容器名与路径名：读盘结果写回 _LEGACY_GROUPS，落盘取其当前值（见 JsonStore）
+_STORE = JsonStore(
+    globals(),
+    "_LEGACY_GROUPS",
+    "_LEGACY_GROUPS_PATH",
+    context="抖音图文模式持久化",
+    default=[],
+    normalizer=_normalize_legacy_groups,
+    serializer=sorted,
+)
+
+
+def load_legacy_groups() -> set[str]:
+    """加载开启逐项发送模式的群组；文件不存在或损坏时返回空（全部走合成模式）。"""
+    return _STORE.load()
+
+
 def save_legacy_groups() -> None:
     """把内存中的逐项发送群组刷盘（原子写）"""
-    atomic_write_json(_LEGACY_GROUPS_PATH, sorted(_LEGACY_GROUPS))
+    _STORE.save()
 
 
 # 内存中开启逐项发送模式的群组 key 集合；只记开启的群，缺省即合成模式

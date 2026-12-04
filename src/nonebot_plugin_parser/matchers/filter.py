@@ -1,3 +1,5 @@
+from typing import Any
+
 from nonebot import logger, on_command
 from nonebot.rule import to_me
 from nonebot.params import CommandArg
@@ -10,7 +12,7 @@ from nonebot_plugin_alconna.uniseg import UniMsg
 
 from ..config import pconfig
 from ..parsers import BaseParser
-from ..persist import load_json_or, atomic_write_json
+from ..persist import JsonStore
 from ..constants import PlatformEnum
 
 # 平台开关的存储/判定已下沉到中立模块 platform_switch（parsers 层也要用），
@@ -38,17 +40,32 @@ PARSER_CONTROL_PERMISSION = SUPERUSER | OWNER() | ADMIN()
 _TG_WHITELIST_PATH = pconfig.data_dir / "tg_whitelist.json"
 
 
+def _normalize_tg_whitelist(data: Any) -> set[str]:
+    if not isinstance(data, list):
+        return set()
+    return {str(x) for x in data}
+
+
+# 绑定模块级容器名与路径名：落盘取 _TG_WHITELIST_SET 的当前值（见 JsonStore）
+_TG_WHITELIST_STORE = JsonStore(
+    globals(),
+    "_TG_WHITELIST_SET",
+    "_TG_WHITELIST_PATH",
+    context="Telegram 白名单持久化",
+    default=[],
+    normalizer=_normalize_tg_whitelist,
+    serializer=list,
+)
+
+
 def load_tg_whitelist() -> list[str]:
     """加载 Telegram 解析白名单；文件不存在或损坏时返回空列表。"""
-    data = load_json_or(_TG_WHITELIST_PATH, [], context="Telegram 白名单持久化")
-    if not isinstance(data, list):
-        return []
-    return [str(x) for x in data]
+    return list(_TG_WHITELIST_STORE.read())
 
 
 def save_tg_whitelist() -> None:
     """保存 Telegram 解析白名单（原子写）"""
-    atomic_write_json(_TG_WHITELIST_PATH, list(_TG_WHITELIST_SET))
+    _TG_WHITELIST_STORE.save()
 
 
 # 内存中的 Telegram 白名单

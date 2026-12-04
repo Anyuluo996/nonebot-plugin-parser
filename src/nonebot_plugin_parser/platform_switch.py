@@ -11,26 +11,45 @@ from typing import Any
 from nonebot_plugin_uninfo import Session
 
 from .config import pconfig
-from .persist import load_json_or, atomic_write_json
+from .persist import JsonStore, load_json_or
 from .constants import PlatformEnum
 
 _DISABLED_PLATFORMS_PATH = pconfig.data_dir / "disabled_platforms.json"
 _ALL_PLATFORMS = {platform.value for platform in PlatformEnum}
 
 
-def load_disabled_platforms() -> dict[str, set[str]]:
-    """加载关闭解析的配置；文件不存在或损坏时返回空（解析全部开启）。"""
-    data: Any = load_json_or(_DISABLED_PLATFORMS_PATH, {}, context="平台开关持久化")
+def _normalize_disabled_platforms(data: Any) -> dict[str, set[str]]:
     if not isinstance(data, dict):
         return {}
     # 单个群的数据损坏(值非 list)时跳过该群, 不让坏数据炸掉插件加载
     return {k: set(v) for k, v in data.items() if isinstance(v, list)}
 
 
+def _serialize_disabled_platforms(disabled: dict[str, set[str]]) -> dict[str, list[str]]:
+    return {k: list(v) for k, v in disabled.items()}
+
+
+# 绑定模块级容器名与路径名：读盘结果写回 _DISABLED_PLATFORMS_DICT，落盘取其当前值
+# （见 JsonStore）
+_STORE = JsonStore(
+    globals(),
+    "_DISABLED_PLATFORMS_DICT",
+    "_DISABLED_PLATFORMS_PATH",
+    context="平台开关持久化",
+    default={},
+    normalizer=_normalize_disabled_platforms,
+    serializer=_serialize_disabled_platforms,
+)
+
+
+def load_disabled_platforms() -> dict[str, set[str]]:
+    """加载关闭解析的配置；文件不存在或损坏时返回空（解析全部开启）。"""
+    return _STORE.load()
+
+
 def save_disabled_platforms() -> None:
     """把内存中的关闭解析配置刷盘（原子写）"""
-    serialized = {k: list(v) for k, v in _DISABLED_PLATFORMS_DICT.items()}
-    atomic_write_json(_DISABLED_PLATFORMS_PATH, serialized)
+    _STORE.save()
 
 
 # 内存中关闭解析的配置，格式: {group_key: set(platform_names)}

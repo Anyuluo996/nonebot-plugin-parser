@@ -18,19 +18,34 @@ from pathlib import Path
 from nonebot import logger
 
 from .config import pconfig
-from .persist import load_json_or, atomic_write_json
+from .persist import JsonStore
 
 _FAILURES_PATH: Path = pconfig.data_dir / "parse_failures.json"
 MAX_FAILURES = 200
 
 
-def _load_or_initialize() -> dict[str, dict[str, Any]]:
-    """从磁盘加载失败记录；文件不存在或损坏则初始化为空。"""
-    data = load_json_or(_FAILURES_PATH, {}, context="解析失败记录持久化")
+def _normalize_failures(data: Any) -> dict[str, dict[str, Any]]:
     if isinstance(data, dict):
         return data
     logger.warning(f"parse_failures.json 结构异常（非 dict），已重置: {type(data)}")
     return {}
+
+
+# 绑定模块级容器名与路径名：读盘结果写回 _failures，落盘取其当前值（见 JsonStore）
+_STORE = JsonStore(
+    globals(),
+    "_failures",
+    "_FAILURES_PATH",
+    context="解析失败记录持久化",
+    default={},
+    normalizer=_normalize_failures,
+    serializer=lambda failures: failures,
+)
+
+
+def _load_or_initialize() -> dict[str, dict[str, Any]]:
+    """从磁盘加载失败记录；文件不存在或损坏则初始化为空。"""
+    return _STORE.load()
 
 
 # 内存缓存：url -> 失败记录 dict。模块加载时从磁盘恢复。
@@ -39,7 +54,7 @@ _failures: dict[str, dict[str, Any]] = _load_or_initialize()
 
 def _save() -> None:
     """把内存缓存刷盘（同步，失败记录频率低；原子写防截断）。"""
-    atomic_write_json(_FAILURES_PATH, _failures)
+    _STORE.save()
 
 
 def record_failure(url: str, platform: str, error: str, *, report_url: str | None = None) -> None:

@@ -7,13 +7,13 @@ F07：ffmpeg 类子进程与外部下载器（tdl / yt-dlp）此前都没有并�
 nonebot_plugin_parser.* 的 import 放测试函数内部。
 """
 
+import re
+import time
 import asyncio
 import inspect
-import re
 import threading
-import time
-from pathlib import Path
 from types import SimpleNamespace
+from pathlib import Path
 
 _NEW_FINGERPRINT_FIELDS = (
     "parser_render_type",
@@ -127,8 +127,8 @@ def test_ffmpeg_gate_has_a_single_acquisition_point():
 
 async def test_external_downloader_gate_caps_tdl_and_spares_ffmpeg_gate(monkeypatch):
     """T-F07-3：tdl 并发 ≤ 2，且不占用 ffmpeg 闸门。"""
-    from nonebot_plugin_parser.download import gates, tdl
     from nonebot_plugin_parser.utils import media
+    from nonebot_plugin_parser.download import tdl, gates
 
     peak = _Peak()
     ffmpeg_permits: list[int] = []
@@ -150,10 +150,10 @@ async def test_external_downloader_gate_caps_tdl_and_spares_ffmpeg_gate(monkeypa
 
 async def test_external_downloader_gate_caps_ytdlp(monkeypatch, tmp_path):
     """T-F07-3：yt-dlp 的 download 调用同样受限（与 tdl 共用一把闸门）；秒级的 extract 不占。"""
+    from nonebot_plugin_parser.utils import media
     from nonebot_plugin_parser.config import Config
     from nonebot_plugin_parser.download import gates
     from nonebot_plugin_parser.download import ytdlp as ytdlp_mod
-    from nonebot_plugin_parser.utils import media
 
     lock = threading.Lock()
     counter = {"active": 0, "peak": 0}
@@ -236,7 +236,7 @@ async def test_extract_video_info_does_not_take_external_gate(monkeypatch):
 
 def test_external_gate_is_held_only_at_download_points():
     """防回归：外部下载闸门的获取点只有 tdl._run 与 yt-dlp 的两处 download 调用。"""
-    from nonebot_plugin_parser.download import gates, tdl
+    from nonebot_plugin_parser.download import tdl, gates
     from nonebot_plugin_parser.download import ytdlp as ytdlp_mod
 
     assert gates._EXTERNAL_DL_SEM._value == 2

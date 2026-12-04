@@ -84,7 +84,24 @@ _CAS_REWRITE_LUA = (
 )
 
 # 输出影响配置指纹清单：集中维护，新增影响解析产物形态的配置在此登记
-_FINGERPRINT_FIELDS = ("parser_max_size", "parser_bili_video_codes", "parser_duration_maximum")
+# （渲染方式 / 字体 / emoji / 转发与链接追加 / 画质 / 图文合成参数都会改变缓存里的
+# 产物，漏登记的后果是两台配置不同的主机互相命中对方的条目）。
+# 登记规则：新增任何影响解析产物形态的配置，必须同步加进下面的元组。
+_FINGERPRINT_FIELDS = (
+    "parser_max_size",
+    "parser_bili_video_codes",
+    "parser_duration_maximum",
+    "parser_render_type",
+    "parser_custom_font",
+    "parser_emoji_cdn",
+    "parser_emoji_style",
+    "parser_need_forward_contents",
+    "parser_append_url",
+    "parser_bili_video_quality",
+    "parser_douyin_note_slideshow",
+    "parser_douyin_slideshow_per_image",
+    "parser_douyin_slideshow_max_duration",
+)
 
 _pull_sem = asyncio.Semaphore(_PULL_CONCURRENCY)
 _fail_until = 0.0

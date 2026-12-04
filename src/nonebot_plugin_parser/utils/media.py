@@ -19,6 +19,13 @@ from ._common import fmt_size, safe_unlink
 # 坏输入/卡扇区时避免协程被永久挂起、子进程变孤儿。
 FFMPEG_TIMEOUT = 300
 
+# ffmpeg / ffprobe / gifsicle 类子进程的并发闸门。此前没有上限，多个任务叠加时会
+# 同时拉起数十个重进程（HTTP 下载反而有 _DOWNLOAD_SEM）。闸门只收口在
+# _run_subprocess 这一个拉起点、只在单个子进程生命周期内持有；上层的复合操作
+# （合并 / 转码 / 抽帧依次调用）一律不持有 —— 嵌套占坑会死锁。排队时间计入调用方
+# 的超时预算，高争用时可能出现「等闸门等到超时 → 降级直发原图」。
+_FFMPEG_SEM = asyncio.Semaphore(4)
+
 
 async def _run_subprocess(
     cmd: list[str],
@@ -48,21 +55,22 @@ async def _run_subprocess(
     if stdin_devnull:
         kwargs["stdin"] = asyncio.subprocess.DEVNULL
 
-    process = await asyncio.create_subprocess_exec(*cmd, **kwargs)
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except (asyncio.TimeoutError, asyncio.CancelledError):
-        # 超时或被取消（外层超时/用户撤回）：强制终止子进程，避免变孤儿；
-        # wait 回收资源/关闭 stdout/stderr 管道，再重新抛出原异常
+    async with _FFMPEG_SEM:
+        process = await asyncio.create_subprocess_exec(*cmd, **kwargs)
         try:
-            process.kill()
-        except ProcessLookupError:
-            pass
-        try:
-            await process.wait()
-        except BaseException:
-            pass
-        raise
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            # 超时或被取消（外层超时/用户撤回）：强制终止子进程，避免变孤儿；
+            # wait 回收资源/关闭 stdout/stderr 管道，再重新抛出原异常
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await process.wait()
+            except BaseException:
+                pass
+            raise
 
     # process.returncode 类型为 int | None; 超时分支已 raise, 正常退出非 None。
     # 断言收敛类型, 兜底 -1 保证签名 tuple[int, bytes, bytes]。

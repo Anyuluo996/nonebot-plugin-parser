@@ -326,6 +326,10 @@ parser_duration_maximum=480
 # [可选] 音视频下载最大文件大小，单位 MB，超过该配置将阻断下载
 parser_max_size=90
 
+# [可选] 本地缓存目录容量上限，单位 MB，0 表示不限制
+# 超过后每小时按最旧优先淘汰到上限的 90%（10 分钟内的新文件不动）；每天一次的全量清理不受影响
+parser_cache_max_size_mb=0
+
 # [可选] 全局禁止的解析
 # 示例 parser_disabled_platforms=["bilibili", "douyin"] 表示禁止了哔哩哔哩和抖音
 # 可选值: ["bilibili", "douyin", "kuaishou", "twitter", "youtube", "acfun", "tiktok", "weibo", "xiaohongshu", "pixiv", "telegram"]

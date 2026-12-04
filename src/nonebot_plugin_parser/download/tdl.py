@@ -24,6 +24,7 @@ from dataclasses import field, dataclass
 
 from nonebot import logger
 
+from .gates import _EXTERNAL_DL_SEM
 from ..utils import generate_file_name
 from ..config import pconfig
 from ..exception import ParseException
@@ -62,25 +63,28 @@ def _build_base_args() -> list[str]:
 async def _run(cmd: list[str], timeout: float = 300.0) -> tuple[int, str, str]:
     """异步运行命令，返回 (returncode, stdout, stderr)。"""
     logger.debug(f"tdl run: {' '.join(cmd)}")
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-    except FileNotFoundError as e:
-        raise ParseException(f"未找到 tdl 二进制（{pconfig.tdl_path}），请安装 tdl 或配置 parser_tdl_path") from e
+    # 外部下载器闸门：整个子进程生命周期内持有，调用方（fetch_messages /
+    # download_media）各自单独调用，没有跨调用的复合操作
+    async with _EXTERNAL_DL_SEM:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError as e:
+            raise ParseException(f"未找到 tdl 二进制（{pconfig.tdl_path}），请安装 tdl 或配置 parser_tdl_path") from e
 
-    try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise ParseException(f"tdl 执行超时（{timeout}s）: {' '.join(cmd)}")
-    # proc.returncode 类型为 int | None; 正常退出路径非 None (None 仅在超时分支出现,
-    # 该分支已 raise)。此处断言收敛类型, 兜底为 -1 保证签名 tuple[int, str, str]。
-    rc = proc.returncode if proc.returncode is not None else -1
-    return rc, stdout_b.decode(errors="replace"), stderr_b.decode(errors="replace")
+        try:
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise ParseException(f"tdl 执行超时（{timeout}s）: {' '.join(cmd)}")
+        # proc.returncode 类型为 int | None; 正常退出路径非 None (None 仅在超时分支出现,
+        # 该分支已 raise)。此处断言收敛类型, 兜底为 -1 保证签名 tuple[int, str, str]。
+        rc = proc.returncode if proc.returncode is not None else -1
+        return rc, stdout_b.decode(errors="replace"), stderr_b.decode(errors="replace")
 
 
 async def login_qr(timeout: float = 180.0) -> tuple[bool, str]:

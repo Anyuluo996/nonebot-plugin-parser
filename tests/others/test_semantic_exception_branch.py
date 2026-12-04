@@ -118,7 +118,8 @@ async def test_ignore_exception_sends_tip_without_failure(monkeypatch, tmp_path)
     await _run_handler()  # 不抛即通过
 
     assert seen["sent"] == ["未找到该歌曲"]
-    assert "done" in seen["reactions"] and "fail" not in seen["reactions"], seen["reactions"]
+    assert "done" in seen["reactions"], seen["reactions"]
+    assert "fail" not in seen["reactions"], seen["reactions"]
     assert seen["failures"] == [], "语义性结果不是故障，不应进 failure_store"
     _total, rows = await store.list_tasks(10, 0)
     assert rows[0]["status"] == "failed"
@@ -135,7 +136,8 @@ async def test_tip_exception_branch_unchanged(monkeypatch, tmp_path):
     await _run_handler()
 
     assert seen["sent"] == ["该作品已下架"]
-    assert seen["reactions"][-1] == "done" and "fail" not in seen["reactions"]
+    assert seen["reactions"][-1] == "done"
+    assert "fail" not in seen["reactions"]
     assert seen["failures"] == []
 
 
@@ -149,7 +151,8 @@ async def test_generic_exception_still_recorded_and_raised(monkeypatch, tmp_path
         await _run_handler()
 
     assert seen["sent"] == []
-    assert "fail" in seen["reactions"] and "done" not in seen["reactions"]
+    assert "fail" in seen["reactions"]
+    assert "done" not in seen["reactions"]
     assert len(seen["failures"]) == 1
     _args, kwargs = seen["failures"][0]
     assert kwargs["url"] == "music.163.com/song?id=123456"  # 记录键仍是匹配片段
@@ -160,9 +163,9 @@ async def test_generic_exception_still_recorded_and_raised(monkeypatch, tmp_path
 
 async def test_api_path_ignore_exception_message_unchanged(monkeypatch):
     """T-F01-4：API 路径对 IgnoreException 的口径不变（内容不可用，不泄露原文）。"""
-    from nonebot_plugin_parser.api import runner, store
-    from nonebot_plugin_parser.exception import IgnoreException
+    from nonebot_plugin_parser.api import store, runner
     from nonebot_plugin_parser.parsers import Platform
+    from nonebot_plugin_parser.exception import IgnoreException
 
     failed: list[tuple] = []
 
@@ -192,8 +195,8 @@ async def test_music_select_ignore_exception_shows_tip(monkeypatch):
     from nonebot.matcher import current_event
 
     from nonebot_plugin_parser import music_order
-    from nonebot_plugin_parser.exception import IgnoreException
     from nonebot_plugin_parser.matchers import music
+    from nonebot_plugin_parser.exception import IgnoreException
     from nonebot_plugin_parser.music_search import SearchItem
 
     sent: list[str] = []
@@ -249,7 +252,8 @@ async def test_music_select_ignore_exception_shows_tip(monkeypatch):
         music_order.ORDER_STORE.clear_all()
 
     assert sent == ["未找到该歌曲"]
-    assert reactions[-1] == "done" and "fail" not in reactions
+    assert reactions[-1] == "done"
+    assert "fail" not in reactions
     assert matcher.stopped, "候选已被消费，应阻断后续 matcher"
     assert rendered == []
     assert remaining is not None, "候选应保留供改选"
@@ -310,8 +314,8 @@ async def test_music_select_generic_exception_unchanged(monkeypatch):
 
 async def test_acfun_duration_limit_carries_user_facing_text(monkeypatch):
     """解析期抛出的 IgnoreException 会原样发给用户：时长超限必须带可读文案，而不是默认的「可忽略异常」。"""
-    from nonebot_plugin_parser.exception import IgnoreException
     from nonebot_plugin_parser.parsers import AcfunParser
+    from nonebot_plugin_parser.exception import IgnoreException
 
     parser = AcfunParser()
 
@@ -321,7 +325,9 @@ async def test_acfun_duration_limit_carries_user_facing_text(monkeypatch):
     monkeypatch.setattr(parser, "parse_video_info", _long_video)
 
     with pytest.raises(IgnoreException) as info:
-        await parser._handlers["acfun.cn"](parser, re.search(r"(?:ac=|/ac)(?P<acid>\d+)", "https://www.acfun.cn/v/ac123"))
+        await parser._handlers["acfun.cn"](
+            parser, re.search(r"(?:ac=|/ac)(?P<acid>\d+)", "https://www.acfun.cn/v/ac123")
+        )
 
     assert "视频时长" in info.value.message
     assert info.value.message != "可忽略异常"

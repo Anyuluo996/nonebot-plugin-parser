@@ -10,6 +10,7 @@ from nonebot import logger
 from bilibili_api import HEADERS, Credential, select_client, request_settings
 from bilibili_api.opus import Opus
 from bilibili_api.video import Video
+from bilibili_api.exceptions import ResponseCodeException
 
 from ..base import (
     BaseParser,
@@ -40,15 +41,9 @@ _safe_convert = safe_convert
 # 转发链递归深度上限，防止循环引用/极深嵌套导致 RecursionError 崩溃
 MAX_REPOST_DEPTH = 5
 
-# 选择客户端
-select_client("curl_cffi")
-# 模拟浏览器，第二参数数值参考 curl_cffi 文档
-# https://curl-cffi.readthedocs.io/en/latest/impersonate.html
-request_settings.set("impersonate", "chrome131")
-
 # 附带 bili_ticket 设备票据：B 站 07 月 C&D 后对无票据请求加大 -352 风控采样，
 # 匿名解析（无 SESSDATA 兜底）依赖此票据降低被拦概率（票据 3 天缓存，首次请求时获取）。
-# 注意 set 是导入期进程级全局开关，同进程其他使用 bilibili_api 的插件也会被附带票据。
+# 注意 set 是进程级全局开关，同进程其他使用 bilibili_api 的插件也会被附带票据。
 # 库内 _prepare_request 裸 await 票据获取且失败不缓存，票据端点一旦故障（被风控/超时）
 # 会让所有 B 站请求发不出去，因此包一层降级：失败后 10 分钟内不带票据直连。
 _orig_get_bili_ticket = _bili_network.get_bili_ticket
@@ -67,8 +62,31 @@ async def _safe_get_bili_ticket(credential=None):
         return "", "0"
 
 
-_bili_network.get_bili_ticket = _safe_get_bili_ticket
-request_settings.set_enable_bili_ticket(True)
+_BILI_API_CONFIGURED = False
+"""_configure_bili_api 是否已执行（幂等哨兵）。"""
+
+
+def _configure_bili_api() -> None:
+    """配置 ``bilibili_api`` 的进程级全局（客户端指纹 / impersonate / bili_ticket）。
+
+    **进程级副作用**：``select_client`` / ``request_settings`` / ``get_bili_ticket``
+    monkeypatch 都是库级全局，同进程其他使用 bilibili_api 的插件一并受影响——这无法
+    根除（库本身如此），但刻意从**导入期**移到**首次实例化 BilibiliParser** 时才发生
+    （见 ``BilibiliParser.__init__``）：B 站平台被禁用或整包未用到 B 站解析时，不再
+    触碰这些全局。只在第一次调用生效（幂等）。
+    """
+    global _BILI_API_CONFIGURED
+    if _BILI_API_CONFIGURED:
+        return
+    _BILI_API_CONFIGURED = True
+
+    # 选择客户端
+    select_client("curl_cffi")
+    # 模拟浏览器，第二参数数值参考 curl_cffi 文档
+    # https://curl-cffi.readthedocs.io/en/latest/impersonate.html
+    request_settings.set("impersonate", "chrome131")
+    _bili_network.get_bili_ticket = _safe_get_bili_ticket
+    request_settings.set_enable_bili_ticket(True)
 
 
 # 截图兜底的跳转目标白名单：重定向结果来自 B 站服务端，理论上只落在自家域名,
@@ -92,8 +110,22 @@ class BilibiliParser(BaseParser):
 
     def __init__(self):
         super().__init__()
+        # 进程级 bilibili_api 配置（客户端指纹/bili_ticket）在首次实例化时生效，
+        # 导入本模块不再有全局副作用（详见 _configure_bili_api docstring）
+        _configure_bili_api()
         self.headers = HEADERS.copy()
         self._credentials = BilibiliCredentialManager(pconfig.config_dir / "bilibili_cookies.json")
+
+    @classmethod
+    def should_retry(cls, exc: Exception) -> bool:
+        """-352 风控窗口是分钟级，秒级退避必然落回同一窗口，不值得即时重试。
+
+        立即上抛交给 L2 失败重试队列按分钟节奏处理；其余异常（含其他错误码的
+        ResponseCodeException，如接口雪崩 -490）仍按默认策略即时重试。
+        """
+        if isinstance(exc, ResponseCodeException) and exc.code == -352:
+            return False
+        return True
 
     @property
     async def credential(self) -> Credential | None:

@@ -9,6 +9,7 @@ from msgspec import Struct, convert
 from nonebot import logger
 
 from .task import auto_task
+from .gates import _EXTERNAL_DL_SEM
 from ..utils import LimitedSizeDict, generate_file_name
 from ..config import pconfig
 from ..exception import ParseException, IgnoreException
@@ -121,8 +122,11 @@ class YtdlpDownloader:
                 ydl_opts["cookiefile"] = str(cookiefile)
 
             try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    await asyncio.to_thread(ydl.download, [url])
+                # 外部下载器闸门：与 tdl 共用（并发 2）。只包住 download 调用，
+                # extract_video_info 这类秒级调用不占
+                async with _EXTERNAL_DL_SEM:
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        await asyncio.to_thread(ydl.download, [url])
             except Exception:
                 if video_path.exists():
                     return video_path
@@ -158,8 +162,10 @@ class YtdlpDownloader:
             if cookiefile:
                 ydl_opts["cookiefile"] = str(cookiefile)
             try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    await asyncio.to_thread(ydl.download, [url])
+                # 同 download_video：外部下载器闸门
+                async with _EXTERNAL_DL_SEM:
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        await asyncio.to_thread(ydl.download, [url])
             except Exception:
                 if audio_path.exists():
                     return audio_path

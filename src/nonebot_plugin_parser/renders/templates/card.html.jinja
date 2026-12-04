@@ -8,7 +8,7 @@
       {% if font %}
       @font-face {
         font-family: 'CustomFont';
-        src: url('{{ font | safe }}');
+        src: url('{{ font | safe }}') format('opentype');
       }
       {% endif %}
 

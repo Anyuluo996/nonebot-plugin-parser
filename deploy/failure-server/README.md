@@ -45,7 +45,19 @@ PARSER_FAILURE_REPORT_ENABLED=true
 PARSER_FAILURE_REPORT_URL=https://your-domain.com
 ```
 
-上报端点是公开的，插件侧不需要 key；`API_KEY` 只用于本服务器的读端点。
+- 上报是公开端点（无需密钥），插件侧只有以上两项配置；不存在
+  `PARSER_FAILURE_REPORT_KEY` 之类的上报密钥。
+- `PARSER_FAILURE_REPORT_URL` 填基础地址即可（客户端自动追加 `/api/report` 路径），
+  通常填经 nginx 反代 + HTTPS 的对外域名。
+
+## 依赖
+
+`requirements.txt` 由 `uv pip compile` 从 `requirements.in` 生成精确锁定版本
+（Python 3.12 / linux 平台），勿手改；升级依赖时改 `requirements.in` 后重新生成：
+
+```bash
+uv pip compile requirements.in -o requirements.txt --python-version 3.12 --python-platform linux
+```
 
 ## 上报内容与校验
 
@@ -75,6 +87,7 @@ PARSER_FAILURE_REPORT_URL=https://your-domain.com
 - 读端点（`/api/failures`、`/`）Bearer API key 鉴权，常量时间比较防时序攻击
 - key 从环境变量读，≥32 字节，不落盘代码、不写入公开文档
 - 上报端点公开但受多重校验限制：URL 域名白名单 + platform 枚举 + 请求体/字段长度上限 + 服务端去重
+- 请求体上限 16 KB（`Content-Length` 超限直接 413）；反代层建议同时配 `client_max_body_size` 兜底
 - 上报速率限制 5 次/分钟/IP
 - 日志脱敏：只记 url_hash（sha256[:16]）+ platform，不记完整 url
 - 90 天数据自动清理（启动时执行一次，此后每小时周期执行）

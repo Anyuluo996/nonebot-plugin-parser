@@ -241,9 +241,9 @@ async def _run_handler(monkeypatch, matchers_mod, *, send=None):
 
     from nonebot.matcher import current_event
 
+    from nonebot_plugin_parser.parsers import Platform
     from nonebot_plugin_parser.matchers import parser_handler
     from nonebot_plugin_parser.matchers.rule import SearchResult
-    from nonebot_plugin_parser.parsers import Platform
 
     class FakeParser:
         platform = Platform(name="bilibili", display_name="哔哩哔哩")
@@ -314,7 +314,8 @@ async def test_parser_handler_records_chat_task_failure_reason(monkeypatch, tmp_
     assert row["source"] == "chat"
     assert row["status"] == "failed"
     assert row["error_kind"] == "send_error"
-    assert row["error"] is not None and "发送段" in row["error"]
+    assert row["error"] is not None
+    assert "发送段" in row["error"]
 
 
 @pytest.mark.asyncio

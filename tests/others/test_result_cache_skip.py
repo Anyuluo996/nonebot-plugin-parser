@@ -134,7 +134,7 @@ async def _run(sr, state=None):
 
 async def test_base_parser_parse_records_final_keyword():
     """``BaseParser.parse()`` 记下最终执行的 handler keyword；嵌套转发以最内层为准。"""
-    from nonebot_plugin_parser.parsers import BaseParser, Platform, handle
+    from nonebot_plugin_parser.parsers import Platform, BaseParser, handle
 
     class _Stub(BaseParser):
         _abstract_parser = True
@@ -273,7 +273,7 @@ def test_skip_result_cache_is_shared_by_both_caches():
 
 
 @pytest.mark.parametrize(
-    "resolved, expected",
+    ("resolved", "expected"),
     [(None, "b23.tv"), ("live.bili", "live.bili"), ("", "b23.tv")],
 )
 def test_resolved_keyword_helper(resolved, expected):
@@ -288,7 +288,7 @@ def test_resolved_keyword_helper(resolved, expected):
 
 async def test_api_runner_puts_cache_with_final_keyword(monkeypatch):
     """API 路径写跨机缓存同样按最终 keyword：入口 b23.tv、实际 live.bili 时交给 put 去跳过。"""
-    from nonebot_plugin_parser.api import rcache, runner, serialize, store
+    from nonebot_plugin_parser.api import store, rcache, runner, serialize
     from nonebot_plugin_parser.parsers import Platform
 
     puts: list[tuple] = []

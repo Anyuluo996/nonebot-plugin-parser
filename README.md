@@ -55,7 +55,7 @@
 
 > [!Note]
 > 状态列说明：✅ 表示已实测稳定；🧪 表示**实验性**，受上游接口/风控影响，可能不稳定：
-> - **音乐类**：**网易云**已实测稳定，直连官方公开接口，**开箱即用无需配置**；**QQ 音乐**已基于 `qqmusic-api-python` 自建直连，免费歌曲**开箱即用**，VIP/付费歌曲用「qqmusic登录」扫码授权（凭证持久化）；**酷狗**直连官方接口（MD5 签名 + curl_cffi 绕过 SSA 反爬），**开箱即用无需配置**；**汽水**未实测成功；
+> - **音乐类**：**网易云**已实测稳定，直连官方公开接口，**开箱即用无需配置**；**QQ 音乐**已基于 `qqmusic-api-python` 自建直连，免费歌曲**开箱即用**，VIP/付费歌曲用「parqq登录」扫码授权（凭证持久化）；**酷狗**直连官方接口（MD5 签名 + curl_cffi 绕过 SSA 反爬），**开箱即用无需配置**；**汽水**未实测成功；
 > - **小黑盒**：签名算法已实现，但存在 **IP 级风控**（`show_captcha`），需配合代理或更换出口 IP。
 > - **红果短剧**：App 分享短链 / 网页链接 / 纯文本分享均可解析；播放地址走番茄系 App 接口（首次解析自动注册设备并持久化，无需配置），CENC 加密流经 ffmpeg 解密（需安装 ffmpeg）。卡片标题标注集号（「第 N 集」取自接口的权威分集序 `vid_index`；接口不可用时降级为不标注）。
 
@@ -296,7 +296,7 @@ parser_x_ck=""
 # [可选] PixivNow API 地址，支持自建或第三方 PixivNow 部署
 # 参考 https://github.com/journey-ad/Pixiv-Illustration-Resolver
 # 国内访问 Pixiv 需要代理，API 请求和图片下载均会使用 parser_proxy 配置的代理
-parser_pixiv=""
+parser_pixiv="https://pixivnow-lyart.vercel.app"
 
 # [可选] 是否允许解析 R18 / R-18G 内容
 # 默认为 false（不解析），设为 true 允许解析
@@ -312,6 +312,58 @@ parser_proxy=None
 # 登录 Cookie 与全部媒体都经这条 TLS 链路；仅在部署环境证书链不完整（请求报证书错误）时才设为 false
 parser_verify_ssl=true
 
+# ── 抖音凭据（图文/实况照片解析受风控影响，普通视频帖无需配置）──
+
+# [可选] 抖音登录态 ttwid Cookie（兜底凭据，推荐改用下方 parser_douyin_cookie）
+# 从浏览器登录抖音后复制 ttwid Cookie；留空则纯图文仍可走分享页兜底解析
+# 可用 SUPERUSER 指令 dyttwid <值> 热更新（持久化，优先级高于本项）
+parser_douyin_ttwid=None
+
+# [可选] 抖音完整登录态 Cookie（含 sessionid/sid_guard/odin_tt/ttwid 等，优先级高于 ttwid）
+# 浏览器 F12 → Network → www.douyin.com → Request Headers → Cookie 整行复制
+# 可用 SUPERUSER 指令 dycookie <整条 Cookie> 热更新（持久化，优先级最高）
+parser_douyin_cookie=None
+
+# [可选] 抖音访客 ID UIFID（secsdk 网页签名），进一步降低被风控返回空 body 的概率
+# 完整 Cookie 内已含 UIFID 时可自动提取；SUPERUSER 指令 dyuifid <值> 优先级最高
+parser_douyin_uifid=None
+
+# [可选] 抖音 CDN 域名（douyinpic.com / snssdk.com 等）下载是否走 parser_proxy 代理
+# 默认 False 直连；部署机直连抖音 CDN 不通（下载超时或 Connection reset）时设为 true
+parser_douyin_cdn_via_proxy=false
+
+# ── 抖音图文幻灯片 ──
+
+# [可选] 抖音图文是否合成单条幻灯片视频发送（随 BGM 轮播），默认 true
+# 关闭或 ffmpeg 不可用时回退逐张发图 + 逐条实况视频
+# 群管理员可用 par抖音图文开启/关闭 指令按群切回「逐项发送」旧模式（持久化，优先于本项）
+parser_douyin_note_slideshow=true
+
+# [可选] 幻灯片每张图的目标展示时长（秒），图多时自动均摊，仅在 note_slideshow 开启时生效
+parser_douyin_slideshow_per_image=5.0
+
+# [可选] 幻灯片视频总时长上限（秒），超长 BGM 只取开头一段；<=0 视为不设上限
+parser_douyin_slideshow_max_duration=60.0
+
+# [可选] 幻灯片合成（ffmpeg）超时（秒），到时 kill 子进程并降级直发原始媒体
+# <=0 回落 parser_video_send_timeout
+parser_douyin_slideshow_timeout=90.0
+
+# ── 抖音故事/App 端点（进阶，均留空不启用）──
+
+# [可选] 抖音「故事」采集服务地址（MuMu 模拟器 + frida 常驻管线）
+# 故事内容 web 端拿不到数据，配置后改调该服务采集；采集最长约 95 秒，
+# 建议同时把 parser_parse_timeout 调到 110 以上
+parser_douyin_story_service=None
+
+# [可选] 故事采集服务鉴权 token（与服务端 DY_STORY_TOKEN 环境变量一致）
+parser_douyin_story_token=None
+
+# [可选] 抖音安卓 App 端点（aweme.snssdk.com）设备参数，JSON 对象或形似 JSON 的字符串
+# open-api 形态被风控（空 body）时优先切换此形态；必填 iid/device_id/aid/version_code
+# 不要把 Cookie/签名头填进本项（该链路本就免凭据）
+parser_douyin_app_device_profile=None
+
 # [可选] 音频解析，是否需要上传群文件
 parser_need_upload=False
 
@@ -326,9 +378,25 @@ parser_duration_maximum=480
 # [可选] 音视频下载最大文件大小，单位 MB，超过该配置将阻断下载
 parser_max_size=90
 
+# [可选] 媒体后处理等待阈值（秒），只约束下载完成之后的阶段（GIF 转换、渲染卡片取材等），0 不限时
+parser_video_send_timeout=30
+
+# [可选] 解析顶层超时（秒），超时记录失败并打 warning，不再无限挂起；0 恢复不限时旧行为
+parser_parse_timeout=90
+
+# [可选] 解析失败即时重试次数（0 关闭），防平台偶发风控失败；超时与提示类异常不重试
+parser_parse_retry_max=3
+
+# [可选] 解析重试基础间隔（秒），按失败次数指数退避 1x → 2x → 4x；0 表示不等待
+parser_parse_retry_delay=1.0
+
+# [可选] 本地缓存目录容量上限，单位 MB，0 表示不限制
+# 超过后每小时按最旧优先淘汰到上限的 90%（10 分钟内的新文件不动）；每天一次的全量清理不受影响
+parser_cache_max_size_mb=0
+
 # [可选] 全局禁止的解析
 # 示例 parser_disabled_platforms=["bilibili", "douyin"] 表示禁止了哔哩哔哩和抖音
-# 可选值: ["bilibili", "douyin", "kuaishou", "twitter", "youtube", "acfun", "tiktok", "weibo", "xiaohongshu", "pixiv", "telegram"]
+# 可选值: ["acfun", "bilibili", "buff", "coolapk", "douyin", "duitang", "heybox", "hongguo", "hupu", "illu", "kuaishou", "kugou", "lofter", "nga", "netease", "pixiv", "qsmusic", "qqmusic", "telegram", "tieba", "tiktok", "twitter", "weibo", "xiaohongshu", "youtube", "zhihu"]
 parser_disabled_platforms='["twitter"]'
 
 # [可选] 渲染器类型
@@ -407,6 +475,19 @@ parser_api_media_quota_mb=2048
 # 媒体 URL 签名有效期（秒）；签名每次 GET 任务时现签，晚取晚发不过期
 parser_api_media_sig_ttl=3600
 
+# [可选] 解析失败链接定时重试（L2，无消息上下文，成功不回推）
+parser_failure_retry_enabled=true
+# 重试间隔（分钟）
+parser_failure_retry_interval=10
+# 单条失败链接最大重试次数，超过后停止重试（0 表示不重试、直接进入上报/标记）
+parser_failure_retry_max=3
+
+# [可选] 解析失败链接上报到远程服务器（L3，需自建接收服务，见 deploy/failure-server/），默认关闭
+parser_failure_report_enabled=false
+# 接收服务基础地址（客户端自动追加 /api/report 路径），上报无需密钥，
+# 服务端靠 URL 域名白名单 + platform 枚举 + 限流防滥用
+parser_failure_report_url=""
+
 # [可选] 跨机解析结果缓存（相同链接复用上次完整解析结果，不重复解析/下载）
 # 聊天链路与 API 自动共享：聊天命中直发渲染产物（跳过解析+渲染），解析成功也会种缓存；
 # 前提：API 完整启用（清理 job 存在）且协议端能读到 api_media/ 目录（共享 data_dir 挂载）
@@ -434,6 +515,25 @@ parser_parse_coalesce=True
 </details>
 
 <details>
+<summary>内置默认字体</summary>
+
+渲染默认使用 Adobe [Source Han Sans SC / 思源黑体](https://github.com/adobe-fonts/source-han-sans) 2.005 Regular 的子集，按 [SIL OFL 1.1](src/nonebot_plugin_parser/renders/resources/OFL.txt) 随插件分发。子集覆盖原内置字体（汉仪字体，无许可说明，已移除）的全部码位，外加 Latin、中文标点与常用符号，约 1.17 万码位 / 5.4MB。
+
+按 OFL 对保留字体名称（RFN: `Source`）的要求，子集（修改版）的字体名改为 `Parsans SC`，原始出处记录在字体的 description / version 字段与 `OFL.txt` 中。可用 `parser_custom_font` 配置任意自定义字体覆盖默认值。
+
+复现子集（`unicodes.txt` 为目标码位列表：原内置字体 cmap ∪ Latin ∪ 中文标点 ∪ 常用符号，与源字体 cmap 取交集）：
+
+```bash
+uvx --from fonttools pyftsubset SourceHanSansSC-Regular.otf \
+  --unicodes-file=unicodes.txt \
+  --output-file=SourceHanSansSC-Subset.otf \
+  --layout-features='*' --name-IDs='*' --name-languages='*' --name-legacy \
+  --notdef-outline --recalc-bounds --glyph-names
+```
+
+</details>
+
+<details>
 <summary>推荐的字体</summary>
 
 - [LXGW ZhenKai / 霞鹜臻楷](https://github.com/lxgw/LxgwZhenKai) 效果图使用字体
@@ -447,6 +547,7 @@ parser_parse_coalesce=True
 | :------: | :-------------------: | :---: | :--: | :---------------: |
 | 开启解析 | SUPERUSER/OWNER/ADMIN |  是   | 群聊 |     开启解析      |
 | 关闭解析 | SUPERUSER/OWNER/ADMIN |  是   | 群聊 |     关闭解析      |
+| 解析状态 | SUPERUSER/OWNER/ADMIN |  是   | 群聊 |  查看本群各平台解析开启状态  |
 | par抖音图文开启 | SUPERUSER/OWNER/ADMIN |  是   | 群聊 | 抖音图文切回逐项发送(图片合并转发+BGM音频) |
 | par抖音图文关闭 | SUPERUSER/OWNER/ADMIN |  是   | 群聊 | 恢复抖音图文合成视频模式(默认) |
 |    bm    |           -           |  否   | 群聊 |   下载 B 站音频   |
@@ -456,10 +557,13 @@ parser_parse_coalesce=True
 |  tg白名单|       SUPERUSER       |  否   | 任意 | 查看 TG 授权列表  |
 |  tg登录  |       SUPERUSER       |  否   | 任意 | TG 扫码登录(生成二维码) |
 |  blogin  |       SUPERUSER       |  否   | 私聊 | 扫码获取 B 站凭证 |
-| qqmusic登录 |       SUPERUSER       |  否   | 任意 | QQ 音乐扫码登录(获取 VIP 凭证) |
-| qqmusic登出 |       SUPERUSER       |  否   | 任意 | 清除 QQ 音乐登录态 |
+| parqq登录 |    SUPERUSER/授权用户   |  否   | 任意 | QQ 音乐扫码登录(获取 VIP 凭证) |
+| parqq登出 |    SUPERUSER/授权用户   |  否   | 任意 | 清除 QQ 音乐登录态 |
+| par网易云登录 <Cookie> | SUPERUSER/授权用户 |  否   | 任意 | 网易云手动导入 Cookie 登录(需含 MUSIC_U) |
+| par网易云登出 |   SUPERUSER/授权用户   |  否   | 任意 | 清除网易云登录态 |
 
-> `par抖音图文开启/关闭` 命令名跟随 `parser_force_prefix`(未配置默认 `par`)。
+> `par抖音图文开启/关闭`、`parqq登录/登出`、`par网易云登录/登出` 等命令名跟随
+> `parser_force_prefix`(未配置默认 `par`)。
 
 ### 👤 用户授权与黑名单
 
@@ -550,7 +654,7 @@ par全局授权 @运维 抖音cookie
 > 首次使用需登录：SUPERUSER 执行 `tg登录`，bot 会把二维码渲染成图片发回，用 Telegram App 扫码即可（会话写入 `~/.tdl`）。
 > ⚠ `tg登录`（bot 全自动登录）仅支持 **Linux / macOS / Docker / WSL**，Windows 原生环境不可用。Windows 用户请使用容器/WSL 部署，或在终端执行 `tdl login` 手动登录（详见上方「Telegram 登录方式」）。
 
-> QQ 音乐解析免费歌曲**开箱即用**；VIP/付费歌曲需 SUPERUSER 执行 `qqmusic登录`，bot 发回二维码后用手机 QQ 扫码授权，登录态会持久化保存（存于 nonebot-plugin-localstore 数据目录）。需重新登录时执行 `qqmusic登出` 后再次 `qqmusic登录`。
+> QQ 音乐解析免费歌曲**开箱即用**；VIP/付费歌曲需 SUPERUSER 执行 `parqq登录`，bot 发回二维码后用手机 QQ 扫码授权，登录态会持久化保存（存于 nonebot-plugin-localstore 数据目录）。需重新登录时执行 `parqq登出` 后再次 `parqq登录`。
 
 ## 🧩 扩展
 
@@ -699,3 +803,11 @@ real_url = await self.get_redirect_url(
 [nonebot-plugin-resolver](https://github.com/zhiyu1998/nonebot-plugin-resolver)
 [parse-video-py](https://github.com/wujunwei928/parse-video-py)
 [nonebot-plugin-parser-lite](https://github.com/sokoko-org/nonebot-plugin-parser-lite) — 本项目的知乎、网易云、酷狗、酷我、汽水音乐、虎扑、酷安、LOFTER、堆糖、BUFF 平台解析器移植自此项目，特此致谢。
+
+## 📄 许可与第三方声明
+
+本项目按 [MIT](LICENSE) 许可发布。
+
+`src/nonebot_plugin_parser/parsers/douyin/_abogus.py`（抖音 `a_bogus` 签名）为 GPL-3.0 来源代码（源自 [JoeanAmier/TikTokDownloader](https://github.com/JoeanAmier/TikTokDownloader)，经 [Evil0ctal/Douyin_TikTok_Download_API](https://github.com/Evil0ctal/Douyin_TikTok_Download_API) 转手），随本包分发：GPL-3.0 全文见 [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt)。
+
+仓库内其余第三方代码与资产的来源与署名详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

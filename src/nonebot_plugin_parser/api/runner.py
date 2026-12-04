@@ -24,9 +24,9 @@ from nonebot import logger
 
 from . import media, store, rcache, serialize
 from ..config import pconfig
-from ..matchers import find_parser_for_url
 from ..exception import TipException, IgnoreException
 from ..parse_retry import parse_with_retry
+from ..parsers.registry import find_parser_for_url
 
 if TYPE_CHECKING:
     from re import Match

@@ -40,7 +40,7 @@ def test_derive_content_key():
 def test_derive_content_key_invalid():
     from nonebot_plugin_parser.parsers.hongguo._crypto import derive_content_key
 
-    with pytest.raises(ValueError, match="结构无效|过短"):
+    with pytest.raises(ValueError, match=r"结构无效|过短"):
         derive_content_key("aGVoZQ==")  # "hehe"，结构必然无效
 
 

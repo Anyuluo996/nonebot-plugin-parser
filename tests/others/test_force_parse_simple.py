@@ -138,9 +138,19 @@ async def test_renderer_uses_dynamic_gif_and_emits_dynamic_only_message(monkeypa
     gif_path.write_bytes(b"gif")
 
     monkeypatch.setattr(render_base, "UniMessage", lambda value: value)
-    monkeypatch.setattr(render_base.UniHelper, "img_seg", lambda path: f"img:{path.name}")
-    monkeypatch.setattr(render_base.UniHelper, "video_seg", lambda path: f"video:{path.name}")
-    monkeypatch.setattr(render_base.UniHelper, "construct_forward_message", lambda segs: ["forward", *segs])
+
+    # img_seg / video_seg 现为 async (读文件判大小/格式), 桩保持 async 形态
+    async def fake_img_seg(path):
+        return f"img:{path.name}"
+
+    async def fake_video_seg(path):
+        return f"video:{path.name}"
+
+    monkeypatch.setattr(render_base.UniHelper, "img_seg", fake_img_seg)
+    monkeypatch.setattr(render_base.UniHelper, "video_seg", fake_video_seg)
+    monkeypatch.setattr(
+        render_base.UniHelper, "construct_forward_message", lambda segs, user_id=None: ["forward", *segs]
+    )
     monkeypatch.setattr(render_base.pconfig, "parser_need_forward_contents", False)
 
     result = ParseResult(platform=_platform(), contents=[DynamicContent(video_path, gif_path=gif_path)])

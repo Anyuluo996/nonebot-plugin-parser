@@ -452,8 +452,7 @@ async def test_force_prefix_allowed_when_all_platforms_disabled_but_authorized(m
 
     from nonebot_plugin_parser.config import pconfig
     from nonebot_plugin_parser.parsers import Platform, ParseResult
-    from nonebot_plugin_parser.matchers import parser_handler
-    from nonebot_plugin_parser.matchers import auth
+    from nonebot_plugin_parser.matchers import auth, parser_handler
     from nonebot_plugin_parser.constants import PlatformEnum
     from nonebot_plugin_parser.matchers.rule import (
         PSR_SEARCHED_KEY,
@@ -542,4 +541,3 @@ async def test_force_prefix_allowed_when_all_platforms_disabled_but_authorized(m
     assert fake_parser.calls == [("bilibili", "bilibili.com/video/BV1xx411c7mD")]
     assert sent == ["sent"]
     assert len(fake_renderer.results) == 1
-

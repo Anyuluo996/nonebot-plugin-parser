@@ -1,4 +1,5 @@
 """browser 截图模块测试"""
+
 import pytest
 
 

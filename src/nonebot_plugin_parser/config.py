@@ -190,6 +190,13 @@ class Config(BaseModel):
     必须 >=1: 判据是 ``duration > duration_maximum``，0/负数会让所有视频都被
     判为超长而拒绝下载。需要「不限制」请填一个足够大的值。
     """
+    parser_cache_max_size_mb: int = Field(default=0, ge=0)
+    """本地缓存目录容量上限（MB），0 表示不限制。
+
+    每小时的容量守卫 job 在总量超过上限时按 mtime 从旧到新淘汰到上限的 90%
+    （10 分钟内的新文件不动，与每日清理同口径）。默认 0 = 关闭，行为与此前
+    一致；每天一次的全量清理不受影响。
+    """
     parser_video_send_timeout: int = Field(default=30, ge=0)
     """媒体后处理等待阈值（秒），0 表示不限时。
 
@@ -424,6 +431,11 @@ class Config(BaseModel):
     def duration_maximum(self) -> int:
         """视频/音频最大时长"""
         return self.parser_duration_maximum
+
+    @property
+    def cache_max_size_mb(self) -> int:
+        """本地缓存目录容量上限（MB），0 表示不限制"""
+        return self.parser_cache_max_size_mb
 
     @property
     def video_send_timeout(self) -> int:

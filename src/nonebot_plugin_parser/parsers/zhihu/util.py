@@ -92,7 +92,15 @@ def _clean_soup(soup: BeautifulSoup) -> None:
 
 async def _iter_media_and_text(parser: "BaseParser", soup: BeautifulSoup, content_type: str):
     """按 DOM 顺序依次产出文本 / 图片 / 视频等内容。"""
+    # 已处理过的视频框：其后代节点（内嵌封面 img、框内空白文本）要跳过。不能边遍历边
+    # decompose() —— descendants 沿 next_element 链前进，decompose 清空节点会截断链，
+    # 视频框之后的正文全部丢失（此前知乎回答里第一个视频之后的内容都不渲染）。
+    handled_box: Tag | None = None
     for element in soup.descendants:
+        if handled_box is not None:
+            if handled_box in element.parents:
+                continue
+            handled_box = None  # 遍历已走出视频框
         if isinstance(element, Tag):
             if element.name == "p":
                 yield "\n"
@@ -111,7 +119,7 @@ async def _iter_media_and_text(parser: "BaseParser", soup: BeautifulSoup, conten
                     if text := str(data_name).strip():
                         yield text
 
-                element.decompose()
+                handled_box = element
                 continue
 
             if element.name == "img":

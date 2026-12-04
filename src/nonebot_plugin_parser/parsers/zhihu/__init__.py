@@ -167,7 +167,9 @@ class ZhiHuParser(BaseParser):
                         "avatar": (self.create_image_content(t.author.avatar_url) if t.author.avatar_url else None),
                         "voteup": t.voteup_count,
                         "comment": t.comment_count,
-                        "content": await t.get_content(self),
+                        # 回答进 extra["answers"]：通用遍历只枚举图片，回答内的视频即便
+                        # 建了下载任务也永不被 await / 发送 / 取消 —— 不如不为它取数
+                        "content": await t.get_content(self, include_video=False),
                         "url": f"https://www.zhihu.com/question/{question_id}/answer/{t.id}",
                     }
                 )

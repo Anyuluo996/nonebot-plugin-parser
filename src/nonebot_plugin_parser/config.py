@@ -190,6 +190,13 @@ class Config(BaseModel):
     必须 >=1: 判据是 ``duration > duration_maximum``，0/负数会让所有视频都被
     判为超长而拒绝下载。需要「不限制」请填一个足够大的值。
     """
+    parser_cache_max_size_mb: int = Field(default=0, ge=0)
+    """本地缓存目录容量上限（MB），0 表示不限制。
+
+    每小时的容量守卫 job 在总量超过上限时按 mtime 从旧到新淘汰到上限的 90%
+    （10 分钟内的新文件不动，与每日清理同口径）。默认 0 = 关闭，行为与此前
+    一致；每天一次的全量清理不受影响。
+    """
     parser_video_send_timeout: int = Field(default=30, ge=0)
     """媒体后处理等待阈值（秒），0 表示不限时。
 
@@ -216,6 +223,11 @@ class Config(BaseModel):
     """
     parser_parse_retry_delay: float = Field(default=1.0, ge=0.0)
     """解析重试基础间隔（秒），按失败次数指数退避：1x → 2x → 4x；0 表示不等待"""
+    parser_parse_coalesce: bool = True
+    """同链接并发请求合并（默认开）。同一 (链接, 会话画像) 已有请求在解析时，
+    后到者等待其完成后按缓存命中处理，不再各自回源 —— 结果缓存要等到首条消息
+    发送完才写入，窗口内的并发请求原本会各自完整解析并请求上游（-352/空 body
+    这类风控的触发形态）。置 false 恢复各自并行解析的旧行为。"""
     parser_append_url: bool = False
     """是否在解析结果中附加原始URL"""
     parser_reaction_enabled: bool = True
@@ -256,17 +268,13 @@ class Config(BaseModel):
     parser_tdl_proxy: str | None = None
     """tdl 专用代理（tdl 不读 http_proxy 环境变量，必须显式 --proxy），为空时沿用 parser_proxy"""
 
-    # ── 解析失败链接收集：重试(L2) + 上报(L3) ──────────────────────────
+    # ── 解析失败链接收集：本地记录(L1) + 定时重试(L2) ──────────────────
     parser_failure_retry_enabled: bool = True
     """是否启用失败链接定时重试（L2）"""
     parser_failure_retry_interval: int = Field(default=10, ge=1)
     """失败链接重试间隔（分钟）。必须 >=1：apscheduler interval 触发器的间隔不可为 0。"""
     parser_failure_retry_max: int = Field(default=3, ge=0)
-    """失败链接最大重试次数，超过后停止重试（0 表示不重试、直接进入上报/标记）"""
-    parser_failure_report_enabled: bool = False
-    """是否启用失败链接上报到远程服务器（L3），默认关闭"""
-    parser_failure_report_url: str | None = None
-    """失败链接上报地址（HTTP，通常经 nginx 反代 + HTTPS）"""
+    """失败链接最大重试次数，达到后停止重试（0 表示不重试）"""
 
     # ── 异步解析 API（POST 提交链接拿任务 ID → GET 轮询结果） ─────────
     parser_api_enabled: bool = False
@@ -331,7 +339,11 @@ class Config(BaseModel):
     共享部署的所有主机必须一致，且**独立于 parser_api_token**（该 token 已发给 API
     调用方，不得再掌握条目签名能力）。轮换会使全部旧条目失效（自然过期）。"""
     parser_rcache_skip_keywords: list[str] = Field(default_factory=lambda: ["live.bili", "live.douyin"])
-    """不参与结果缓存的 handler keyword（精确匹配）。直播等短时效内容不复用。"""
+    """不参与结果缓存的 handler keyword（精确匹配）。直播等短时效内容不复用。
+
+    进程内结果缓存与跨机结果缓存共用本列表（统一判定入口见 ``skip_result_cache``）。
+    按**最终执行的** handler keyword 判定：B 站直播分享常是 ``b23.tv/<房间号>``，
+    入口 keyword 是 ``b23.tv`` 而非 ``live.bili``。"""
 
     @field_validator("parser_rcache_peer_map", mode="before")
     @classmethod
@@ -415,6 +427,11 @@ class Config(BaseModel):
     def duration_maximum(self) -> int:
         """视频/音频最大时长"""
         return self.parser_duration_maximum
+
+    @property
+    def cache_max_size_mb(self) -> int:
+        """本地缓存目录容量上限（MB），0 表示不限制"""
+        return self.parser_cache_max_size_mb
 
     @property
     def video_send_timeout(self) -> int:
@@ -688,16 +705,6 @@ class Config(BaseModel):
         return self.parser_failure_retry_max
 
     @property
-    def failure_report_enabled(self) -> bool:
-        """是否启用失败链接上报"""
-        return self.parser_failure_report_enabled
-
-    @property
-    def failure_report_url(self) -> str | None:
-        """失败链接上报地址"""
-        return self.parser_failure_report_url
-
-    @property
     def api_enabled(self) -> bool:
         """是否启用异步解析 API"""
         return self.parser_api_enabled
@@ -763,9 +770,18 @@ class Config(BaseModel):
         return self.parser_rcache_shared_secret.strip()
 
     @property
+    def parse_coalesce(self) -> bool:
+        """同链接并发请求合并开关"""
+        return self.parser_parse_coalesce
+
+    @property
     def rcache_skip_keywords(self) -> list[str]:
         """不参与缓存的 handler keyword 列表"""
         return list(self.parser_rcache_skip_keywords)
+
+    def skip_result_cache(self, keyword: str) -> bool:
+        """``keyword`` 是否为短时效内容（直播等）：本地与跨机结果缓存都不参与。"""
+        return keyword in self.parser_rcache_skip_keywords
 
 
 pconfig: Config = get_plugin_config(Config)

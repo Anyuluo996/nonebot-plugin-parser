@@ -11,8 +11,8 @@
 """
 
 import asyncio
-from pathlib import Path
 from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
 
@@ -45,10 +45,7 @@ def test_illu_handlers_are_keys_distinct():
     assert handlers["articleId%3D"].__name__ == "parse_article"
     assert handlers["mainid%3D"].__name__ == "parse_drawing"
 
-    article_url = (
-        "https://illund.com/share.html?al=mindlib%3A%2F%2Freactbox%2F"
-        "%3FarticleId%3Dabc123%26hideTitleBar%3D1"
-    )
+    article_url = "https://illund.com/share.html?al=mindlib%3A%2F%2Freactbox%2F%3FarticleId%3Dabc123%26hideTitleBar%3D1"
     drawing_url = "https://illund.com/share.html?al=mindlib%3A%2F%2Freactbox%2F%3Fmainid%3Dfcecc2da36"
 
     keyword, matched = IlluParser.search_url(article_url)
@@ -64,7 +61,7 @@ async def test_failed_extra_image_invalidates_cache(tmp_path):
     """extra 内嵌图下载失败时 is_cache_valid 必须为 False（否则 deepcopy 抛 TypeError）。"""
     from copy import deepcopy
 
-    from nonebot_plugin_parser.parsers.data import ImageContent, ParseResult, Platform
+    from nonebot_plugin_parser.parsers.data import Platform, ParseResult, ImageContent
 
     async def boom():
         raise RuntimeError("download failed")
@@ -91,7 +88,7 @@ async def test_failed_extra_image_invalidates_cache(tmp_path):
     clear_result_cache()
     result.extra = {}
     result.contents = []
-    _cache_result("https://example.com/x", result)
+    _cache_result(("https://example.com/x", ()), result)
     assert deepcopy(result).render_image == render_image
 
 
@@ -175,8 +172,8 @@ def test_temp_path_publish_is_atomic(tmp_path):
 
 def test_tieba_video_contents_collected():
     """主楼 video_info 与楼层 FragVideo 都要进 contents，而不是画进长图。"""
-    from nonebot_plugin_parser.parsers.tieba.models import Contents, FragVideo
     from nonebot_plugin_parser.parsers.tieba.utils import build_reply_floors, build_video_contents
+    from nonebot_plugin_parser.parsers.tieba.models import Contents, FragVideo
 
     main_video = FragVideo(src="https://v/main.mp4", cover_src="https://c/main.jpg", duration=12, width=720)
     floor_video = FragVideo(src="https://v/floor.mp4", cover_src="https://c/floor.jpg", duration=8, width=720)

@@ -275,7 +275,8 @@ def _register_admin_commands() -> None:
         """SUPERUSER: 删除跨机结果缓存条目。
         用法: <prefix>删除缓存 <链接|序号|关键词|全部>
 
-        链接=按 URL 精确删; 序号=「查看缓存」列表中的条目; 关键词=按
+        链接=按 URL 精确删(仅默认画像条目, 群级开关/抖音图文模式等非默认画像的
+        条目请用关键词或「全部」); 序号=「查看缓存」列表中的条目; 关键词=按
         url/标题/平台子串匹配删全部命中; 全部=清空当前配置指纹下所有条目。
         """
         from ..api import rcache
@@ -283,7 +284,10 @@ def _register_admin_commands() -> None:
 
         arg = args.extract_plain_text().strip()
         if not arg:
-            await matcher.finish(f"用法: {prefix}删除缓存 <链接|序号|关键词|全部>")
+            await matcher.finish(
+                f"用法: {prefix}删除缓存 <链接|序号|关键词|全部>\n"
+                "(链接精确删仅覆盖默认画像条目, 非默认画像请用关键词或「全部」)"
+            )
         if not rcache.is_enabled():
             await matcher.finish(_RCACHE_DISABLED_HINT)
         try:

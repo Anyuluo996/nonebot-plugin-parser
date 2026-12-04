@@ -8,7 +8,7 @@
 3. 2FA pending 不校验过期、不校验内容形态：窗口内该用户任意消息被当密码吞掉。
 4. 点歌搜索借 ``get_parser_by_type(NCMParser)``，网易云被关闭时 ValueError
    让整组点歌命令静默无回复。
-5. L2 无差别 ``except Exception``，把 Tip/Ignore 语义异常重试到上限后误报 L3。
+5. L2 无差别 ``except Exception``，把 Tip/Ignore 语义异常当故障重试到上限。
 """
 
 import time
@@ -319,22 +319,17 @@ def _patch_retry(monkeypatch, exc):
 
     calls: list[tuple[str, str]] = []
 
-    async def _fake_report(record):
-        calls.append(("report", record.get("url", "")))
-        return True
-
-    monkeypatch.setattr(fr, "mark_reported", lambda url: calls.append(("reported", url)))
+    monkeypatch.setattr(fr, "mark_closed", lambda url: calls.append(("closed", url)))
     monkeypatch.setattr(fr, "mark_retried", lambda url, err: calls.append(("retried", err)))
     monkeypatch.setattr(fr, "mark_success", lambda url: calls.append(("success", url)))
-    monkeypatch.setattr(fr, "report_failure_record", _fake_report)
     monkeypatch.setattr(fr, "_find_parser_for_url", lambda url: _StubParser(exc))
     return fr, calls
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("exc_name", ["TipException", "IgnoreException"])
-async def test_l2_semantic_exception_marks_reported_without_retry(monkeypatch, exc_name):
-    """下架/无版权（Tip/Ignore）直接终止记录，不进重试计数、不走上报。"""
+async def test_l2_semantic_exception_closes_record_without_retry(monkeypatch, exc_name):
+    """下架/无版权（Tip/Ignore）直接终结记录，不进重试计数。"""
     from nonebot_plugin_parser import exception as exc_mod
 
     exc = getattr(exc_mod, exc_name)("作品已下架")
@@ -342,7 +337,7 @@ async def test_l2_semantic_exception_marks_reported_without_retry(monkeypatch, e
 
     await fr._retry_one({"url": "https://example.com/x", "retries": 0})
 
-    assert calls == [("reported", "https://example.com/x")]
+    assert calls == [("closed", "https://example.com/x")]
 
 
 @pytest.mark.asyncio
@@ -352,9 +347,7 @@ async def test_l2_generic_exception_still_retries(monkeypatch):
 
     await fr._retry_one({"url": "https://example.com/y", "retries": 0})
 
-    assert calls
-    assert calls[0][0] == "retried"
-    assert ("reported", "https://example.com/y") not in calls
+    assert calls == [("retried", "RuntimeError: boom")]
 
 
 @pytest.mark.asyncio

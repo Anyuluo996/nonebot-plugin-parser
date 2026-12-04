@@ -15,6 +15,7 @@
 5. 否则 → 拒绝
 """
 
+from typing import Any
 from pathlib import Path
 
 from nonebot.rule import Rule
@@ -22,7 +23,7 @@ from nonebot.permission import SUPERUSER, Permission
 from nonebot_plugin_uninfo import Session, UniSession
 
 from ..config import gconfig, pconfig
-from ..persist import load_json_or, atomic_write_json
+from ..persist import JsonStore
 from ..platform_switch import get_group_key as _get_group_key
 
 # ── 受控项语义键(不含前缀,与 parser_force_prefix 解耦)─────────
@@ -145,13 +146,10 @@ _GRANTS_PATH: Path = pconfig.data_dir / "user_grants.json"
 _GRANTS: dict[str, dict] = {"global": {}, "groups": {}}
 
 
-def _load_grants() -> None:
-    """从磁盘加载授权数据,文件不存在或损坏则按空配置初始化。"""
-    global _GRANTS
-    data = load_json_or(_GRANTS_PATH, {}, context="用户授权持久化")
+def _normalize_grants(data: Any) -> dict[str, dict]:
     if not isinstance(data, dict):
         data = {}
-    _GRANTS = {
+    return {
         "global": {str(k): list(v) if v else [] for k, v in data.get("global", {}).items()},
         "groups": {
             str(gk): {str(uid): list(v) if v else [] for uid, v in gv.items()}
@@ -160,9 +158,26 @@ def _load_grants() -> None:
     }
 
 
+# 绑定模块级容器名与路径名：读盘结果写回 _GRANTS，落盘取其当前值（见 JsonStore）
+_GRANTS_STORE = JsonStore(
+    globals(),
+    "_GRANTS",
+    "_GRANTS_PATH",
+    context="用户授权持久化",
+    default={},
+    normalizer=_normalize_grants,
+    serializer=lambda grants: grants,
+)
+
+
+def _load_grants() -> None:
+    """从磁盘加载授权数据,文件不存在或损坏则按空配置初始化。"""
+    _GRANTS_STORE.load()
+
+
 def _save_grants() -> None:
     """持久化授权数据到磁盘（原子写）。"""
-    atomic_write_json(_GRANTS_PATH, _GRANTS)
+    _GRANTS_STORE.save()
 
 
 _load_grants()
@@ -279,16 +294,30 @@ _BLACKLIST_PATH: Path = pconfig.data_dir / "user_blacklist.json"
 _BLACKLIST: set[str] = set()
 
 
-def _load_blacklist() -> None:
-    global _BLACKLIST
-    data = load_json_or(_BLACKLIST_PATH, [], context="用户黑名单持久化")
+def _normalize_blacklist(data: Any) -> set[str]:
     if not isinstance(data, list):
         data = []
-    _BLACKLIST = {str(x) for x in data}
+    return {str(x) for x in data}
+
+
+# 绑定模块级容器名与路径名：读盘结果写回 _BLACKLIST，落盘取其当前值（见 JsonStore）
+_BLACKLIST_STORE = JsonStore(
+    globals(),
+    "_BLACKLIST",
+    "_BLACKLIST_PATH",
+    context="用户黑名单持久化",
+    default=[],
+    normalizer=_normalize_blacklist,
+    serializer=sorted,
+)
+
+
+def _load_blacklist() -> None:
+    _BLACKLIST_STORE.load()
 
 
 def _save_blacklist() -> None:
-    atomic_write_json(_BLACKLIST_PATH, sorted(_BLACKLIST))
+    _BLACKLIST_STORE.save()
 
 
 _load_blacklist()
@@ -364,13 +393,15 @@ def super_or_authorized(item: str) -> Permission:
 
 
 def private_authorized(item: str) -> Permission:
-    """构造 Permission:私聊场景下,SUPERUSER 或被授权 ``item`` 的用户放行。
+    """构造 Permission：SUPERUSER 任何场景放行；其余用户须在私聊且已获授权 ``item``。
 
-    用于需要限定私聊的凭据命令(如 ``blogin``):群聊一律拒绝,私聊按授权判定。
-    语义 = ``is_private AND (is_super OR is_authorized(item))``。
+    用于凭据命令（如 ``blogin``）。实际语义 = ``is_super OR (is_private AND
+    is_authorized(item))``：``SUPERUSER |`` 是 any 语义，在群聊同样短路放行，
+    **并不**对 SUPERUSER 强制私聊。这是有意保留的现状——SUPERUSER 在群里执行
+    ``blogin`` 时二维码会发进群，谁先扫谁登录；需要限定私聊请自己到私聊里执行。
 
-    注意: NoneBot 不允许 Permission 之间用 ``&``, 故把私聊检查与授权检查
-    合并进同一个 check 函数, 用 ``SUPERUSER |`` 短路超管。
+    ``SUPERUSER |`` 短路超管，省掉私聊检查里的授权查询；NoneBot 的 Permission 之间
+    不能用 ``&`` 组合，故私聊检查与授权检查合并在同一个 check 函数里。
     """
 
     async def _private_authorized_check(sess: Session = UniSession()) -> bool:

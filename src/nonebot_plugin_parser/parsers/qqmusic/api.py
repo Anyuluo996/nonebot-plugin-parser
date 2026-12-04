@@ -173,17 +173,15 @@ def _get_client() -> Any:
     if _CLIENT_TASK is not None and _CLIENT_TASK is not loop:
         _CLIENT = None
     if _CLIENT is None:
-        kwargs: dict[str, Any] = {"timeout": 45.0, "follow_redirects": True}
-        proxy = getattr(pconfig, "parser_proxy", None)
-        if proxy:
-            kwargs["proxy"] = proxy
-        try:
-            import httpx
+        # 增强引擎客户端也经统一出口创建，与「国内平台默认直连」的约定一致：此前裸调
+        # httpx.AsyncClient 会读环境代理，且证书校验不跟随 parser_verify_ssl
+        from ...utils.http import new_client
 
+        try:
             _CLIENT = QQMusicClient(
                 device=_DEVICE,
                 credential=_current_credential(),
-                http=httpx.AsyncClient(**kwargs),
+                http=new_client(timeout=45.0, follow_redirects=True, proxy=pconfig.proxy or None),
             )
             _CLIENT_TASK = loop
         except Exception as e:

@@ -31,7 +31,8 @@ class AcfunParser(BaseParser):
 
         if (duration := video_info.duration) >= pconfig.duration_maximum:
             logger.warning(f"视频时长 {duration} 超过最大限制 {pconfig.duration_maximum}")
-            raise IgnoreException
+            # 带上用户向文案：解析期抛出的 IgnoreException 会被聊天链路原样发给用户
+            raise IgnoreException(f"视频时长 {duration} 秒，超过最大限制 {pconfig.duration_maximum} 秒，已跳过")
 
         video_task = self.downloader.download_m3u8(
             video_info.m3u8_url,

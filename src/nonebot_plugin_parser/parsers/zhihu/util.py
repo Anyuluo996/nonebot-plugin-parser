@@ -55,15 +55,23 @@ async def _fetch_video(parser: "BaseParser", video_id: str, content_type: str) -
     )
 
 
-async def parse_rich_content(parser: "BaseParser", html: str, content_type: str) -> list[str | Any]:
-    """将知乎内容 HTML 解析为有顺序的 文本行 + 图片/视频 列表（graphics 格式）。"""
+async def parse_rich_content(
+    parser: "BaseParser", html: str, content_type: str, *, include_video: bool = True
+) -> list[str | Any]:
+    """将知乎内容 HTML 解析为有顺序的 文本行 + 图片/视频 列表（graphics 格式）。
+
+    ``include_video=False``：跳过视频框的取数与下载任务创建，只保留视频标题文本。
+    问题页批量拉取的高赞回答走这里 —— 它们进 ``extra["answers"]``，而
+    ``ParseResult`` 的通用遍历只枚举图片，回答内的视频此前会创建下载任务却
+    永不被 await / 发送 / 取消，只空占下载闸门与带宽。
+    """
     soup = BeautifulSoup(html.replace(r"\"", '"'), "html.parser")
     _clean_soup(soup)
 
     result: list[str | Any] = []
     buffer: list[str] = []
 
-    async for item in _iter_media_and_text(parser, soup, content_type):
+    async for item in _iter_media_and_text(parser, soup, content_type, include_video=include_video):
         if isinstance(item, str):
             buffer.append(item)
         else:
@@ -90,9 +98,19 @@ def _clean_soup(soup: BeautifulSoup) -> None:
         noscript.decompose()
 
 
-async def _iter_media_and_text(parser: "BaseParser", soup: BeautifulSoup, content_type: str):
+async def _iter_media_and_text(
+    parser: "BaseParser", soup: BeautifulSoup, content_type: str, *, include_video: bool = True
+):
     """按 DOM 顺序依次产出文本 / 图片 / 视频等内容。"""
+    # 已处理过的视频框：其后代节点（内嵌封面 img、框内空白文本）要跳过。不能边遍历边
+    # decompose() —— descendants 沿 next_element 链前进，decompose 清空节点会截断链，
+    # 视频框之后的正文全部丢失（此前知乎回答里第一个视频之后的内容都不渲染）。
+    handled_box: Tag | None = None
     for element in soup.descendants:
+        if handled_box is not None:
+            if handled_box in element.parents:
+                continue
+            handled_box = None  # 遍历已走出视频框
         if isinstance(element, Tag):
             if element.name == "p":
                 yield "\n"
@@ -103,15 +121,16 @@ async def _iter_media_and_text(parser: "BaseParser", soup: BeautifulSoup, conten
                 continue
 
             if element.name == "a" and "video-box" in (element.get("class") or []):
-                video = await _parse_video_box(parser, element, content_type)
-                if video:
-                    yield video
+                if include_video:
+                    video = await _parse_video_box(parser, element, content_type)
+                    if video:
+                        yield video
 
                 if data_name := element.get("data-name"):
                     if text := str(data_name).strip():
                         yield text
 
-                element.decompose()
+                handled_box = element
                 continue
 
             if element.name == "img":

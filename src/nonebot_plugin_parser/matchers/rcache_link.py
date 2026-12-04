@@ -64,12 +64,15 @@ _SEED_SEM = asyncio.Semaphore(2)
 # ── 读路径：重放渲染产物 ─────────────────────────────────────────────
 
 
-async def try_replay(raw_url: str, chat_task_id: str | None) -> list["UniMessage[Any]"] | None:
+async def try_replay(raw_url: str, chat_task_id: str | None, profile: tuple = ()) -> list["UniMessage[Any]"] | None:
     """查询跨机缓存并重建消息列表；任何环节失败返回 None（调用方回源解析）。
 
     ``rcache.get`` 命中后媒体已物化到本任务目录并扣减配额 —— 此后步骤 5-7
     （占位符解析 / 重建 / staged 回写）任一失败都必须 ``remove_task_dir`` 清场，
     否则残留目录既占配额又会与回源后 seed 的转存混在同一 task 目录（P1-1）。
+
+    ``profile``：会话画像（默认 ``()`` = 默认画像）。非默认画像的群只命中同
+    画像群种的条目，杜绝缓存重放绕过群级平台开关 / 抖音图文模式设定。
     """
     if not chat_task_id or not pconfig.rcache_enabled:
         return None
@@ -84,8 +87,9 @@ async def try_replay(raw_url: str, chat_task_id: str | None) -> list["UniMessage
 
     from ..api import media, store, rcache
     from ..api.runner import normalize_loose_url
+    from ..session_profile import profile_token
 
-    cached = await rcache.get(normalize_loose_url(raw_url), chat_task_id)
+    cached = await rcache.get(normalize_loose_url(raw_url), chat_task_id, profile_token(profile))
     if cached is None:
         return None
     payload, staged, staged_bytes = cached
@@ -294,6 +298,7 @@ async def seed_from_result(
     raw_url: str,
     keyword: str,
     chat_task_id: str | None,
+    profile: tuple = (),
 ) -> None:
     """聊天解析成功后种跨机缓存。尽力而为：任一门控不过 / 异常静默返回。
 
@@ -307,6 +312,9 @@ async def seed_from_result(
     （live.bili）与普通视频同属 BilibiliParser，全量判定会把整个平台的聊天
     seed 全部误杀（2026-11-08 生产实测教训）；b23 短链直指直播的场景两侧
     （API/聊天）行为一致地都会种缓存，一致性优先。
+
+    ``profile``：会话画像（默认 ``()`` = 默认画像），透传给 put 拼进键 ——
+    非默认画像的条目只有同画像群能命中。
     """
     if not chat_task_id or not pconfig.rcache_enabled:
         return
@@ -317,6 +325,7 @@ async def seed_from_result(
 
     from ..api import media, store, rcache, serialize
     from ..api.runner import normalize_loose_url
+    from ..session_profile import profile_token
 
     async with _SEED_SEM:
         try:
@@ -337,7 +346,14 @@ async def seed_from_result(
             return
         try:
             await rcache.put(
-                normalize_loose_url(raw_url), payload, staged, staged_bytes, chat_task_id, keyword, degraded=degraded
+                normalize_loose_url(raw_url),
+                payload,
+                staged,
+                staged_bytes,
+                chat_task_id,
+                keyword,
+                degraded=degraded,
+                profile_token=profile_token(profile),
             )
         except Exception:
             # put 失败保留目录：行已带 staged 清单，TTL 清理按实测释放，账本平衡

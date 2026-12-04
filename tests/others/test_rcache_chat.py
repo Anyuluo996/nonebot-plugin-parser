@@ -558,7 +558,7 @@ async def test_seed_success_writes_put_and_staged(rcache_env, chat_db, monkeypat
         calls["build"] = task_id
         return ({"metadata": {}, "messages": []}, [{"filename": _F_JPG, "size": 3}], 3, False)
 
-    async def fake_put(url_norm, payload, staged, staged_bytes, origin, keyword, *, degraded=False):
+    async def fake_put(url_norm, payload, staged, staged_bytes, origin, keyword, *, degraded=False, profile_token=""):
         calls["put"] = (url_norm, origin, keyword, degraded)
 
     monkeypatch.setattr(serialize, "build_result", fake_build)

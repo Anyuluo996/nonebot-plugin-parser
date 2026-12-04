@@ -145,6 +145,30 @@ class BaseParser:
         """获取所有已注册的 Parser 类"""
         return cls._registry
 
+    @classmethod
+    def unregister_module(cls, module_prefix: str) -> None:
+        """按模块路径前缀把已注册的子类移出 ``_registry``。
+
+        供 ``parsers._import_parser`` 清理"类已定义并注册、模块后续代码才炸"的半成品：
+        ``__init_subclass__`` 的注册发生在类定义时，模块级初始化在其后，失败时类仍留在
+        注册表里 —— 不清掉的话，一个没完成模块级初始化的解析器会参与匹配与实例化。
+        前缀匹配以 ``.`` 为界（``...parsers.bilibili`` 同时覆盖其子模块 ``...bilibili.xxx``）。
+        """
+        BaseParser._registry[:] = [
+            c
+            for c in BaseParser._registry
+            if c.__module__ != module_prefix and not c.__module__.startswith(module_prefix + ".")
+        ]
+
+    @classmethod
+    def should_retry(cls, exc: Exception) -> bool:
+        """解析抛出 ``exc`` 时是否值得即时重试（parse_retry 的平台策略挂载点）。
+
+        默认重试（平台偶发失败几秒后重试往往即可成功）；"重试无意义"的平台知识由
+        子类覆写（如 B 站 -352 风控是分钟级窗口，秒级退避必然落回同一窗口）。
+        """
+        return True
+
     @final
     async def parse(self, keyword: str, searched: Match[str]) -> ParseResult:
         from nonebot import logger
@@ -157,6 +181,11 @@ class BaseParser:
             f"type={result.content_type}, contents={len(result.contents)}, "
             f"title={result.title!r:.40}"
         )
+        # 记下最终执行的 handler keyword：短链重定向 / 跨 parser 路由都经由本方法，
+        # 调用方（结果缓存）拿入口 keyword 判不出「b23.tv 实际指向直播」。handler
+        # 内部再调 parse() 时结果已带最内层 keyword，不能被外层入口覆盖回去。
+        if result.resolved_keyword is None:
+            result.resolved_keyword = keyword
         return result
 
     @final
@@ -188,8 +217,8 @@ class BaseParser:
             keyword, searched = self.search_url(redirect_url)
         except ParseException:
             # 本 parser 匹配不到: 短链重定向到了其它平台, 尝试跨 parser 路由。
-            # 懒导入避免 parsers -> matchers 的循环导入 (matchers 顶层依赖 parsers)。
-            from ..matchers import KEYWORD_PARSER_MAP
+            # 懒导入避免 parsers 包内循环 (registry 依赖 base 的 BaseParser)。
+            from .registry import KEYWORD_PARSER_MAP
 
             # 按 id 去重: 一个 parser 类注册多个 keyword, map.values() 会重复出现。
             seen: set[int] = set()
@@ -275,21 +304,19 @@ class BaseParser:
         Returns:
             httpx.Response
         """
-        from httpx import AsyncClient
+        from ..utils.http import new_client
 
         client_headers = headers if headers is not None else self.headers
         client_timeout = timeout if timeout is not None else self.timeout
-        client_kwargs: dict[str, Any] = {
-            "headers": client_headers,
-            "verify": pconfig.verify_ssl,
-            "cookies": cookies,
-            "follow_redirects": follow_redirects,
-            "trust_env": trust_env,
-            "timeout": client_timeout,
-        }
-        if proxy is not None:
-            client_kwargs["proxy"] = proxy
-        async with AsyncClient(**client_kwargs) as client:
+        # 证书校验跟随 parser_verify_ssl；proxy 为 None 时不传（直连）
+        async with new_client(
+            headers=client_headers,
+            cookies=cookies,
+            follow_redirects=follow_redirects,
+            trust_env=trust_env,
+            timeout=client_timeout,
+            proxy=proxy,
+        ) as client:
             response = await client.request(
                 method,
                 url,
@@ -385,19 +412,11 @@ class BaseParser:
             proxy: httpx 代理（Proxy 对象或 URL 字符串）。默认 None 直连。
                 海外平台（如 TikTok）的短链重定向需显式传入，国内平台无需传。
         """
-        from httpx import AsyncClient
+        from ..utils.http import new_client
 
         headers = headers or COMMON_HEADER.copy()
-        client_kwargs: dict[str, Any] = {
-            "headers": headers,
-            "verify": pconfig.verify_ssl,
-            "follow_redirects": False,
-            "trust_env": False,
-            "timeout": COMMON_TIMEOUT,
-        }
-        if proxy is not None:
-            client_kwargs["proxy"] = proxy
-        async with AsyncClient(**client_kwargs) as client:
+        # 不读环境代理（国内短链直连，trust_env=False 是默认值）；证书校验跟随配置
+        async with new_client(headers=headers, follow_redirects=False, timeout=COMMON_TIMEOUT, proxy=proxy) as client:
             response = await client.get(url)
             if response.status_code >= 400:
                 response.raise_for_status()
@@ -422,19 +441,10 @@ class BaseParser:
         Args:
             proxy: httpx 代理（Proxy 对象或 URL 字符串）。默认 None 直连。
         """
-        from httpx import AsyncClient
+        from ..utils.http import new_client
 
         headers = headers or COMMON_HEADER.copy()
-        client_kwargs: dict[str, Any] = {
-            "headers": headers,
-            "verify": pconfig.verify_ssl,
-            "follow_redirects": True,
-            "trust_env": False,
-            "timeout": COMMON_TIMEOUT,
-        }
-        if proxy is not None:
-            client_kwargs["proxy"] = proxy
-        async with AsyncClient(**client_kwargs) as client:
+        async with new_client(headers=headers, follow_redirects=True, timeout=COMMON_TIMEOUT, proxy=proxy) as client:
             response = await client.get(url)
             if response.status_code >= 400:
                 response.raise_for_status()

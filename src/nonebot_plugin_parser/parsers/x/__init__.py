@@ -247,6 +247,11 @@ class TwitterParser(BaseParser):
         return headers
 
     def _client(self) -> AsyncClient:
+        """境外平台客户端：**有意**不经 ``utils.http.new_client``。
+
+        未配置 ``parser_proxy`` 的用户依赖环境代理访问 X，这里保持 httpx 默认的
+        ``trust_env``（读环境代理）；「国内平台默认直连」的约定不适用于境外平台。
+        """
         return AsyncClient(
             headers=self.headers,
             proxy=pconfig.proxy,

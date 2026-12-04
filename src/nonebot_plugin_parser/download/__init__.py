@@ -1,4 +1,5 @@
 import os
+import sys
 import asyncio
 from uuid import uuid4
 from pathlib import Path
@@ -331,6 +332,15 @@ class StreamDownloader:
 
     @contextmanager
     def rich_progress(self, desc: str, total: int | None = None):
+        """下载进度条：仅当 stdout 是终端时启用。
+
+        无终端的服务进程（容器 / systemd）里 rich 照样为每个下载起一个刷新任务、
+        往日志里刷进度行；这里退化为空操作的 update 回调，调用方无需区分。
+        """
+        stdout = sys.stdout
+        if stdout is None or not stdout.isatty():
+            yield lambda *_args, **_kwargs: None
+            return
         with Progress(
             TextColumn("[bold blue]{task.description}", justify="right"),
             BarColumn(bar_width=None),

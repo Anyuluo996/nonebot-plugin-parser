@@ -170,8 +170,8 @@ async def test_parser_handler_send_failure_recorded_as_send_phase(monkeypatch):
 
     recorded: dict = {}
 
-    def fake_record_failure(url: str, platform: str, error: str):
-        recorded.update(url=url, platform=platform, error=error)
+    def fake_record_failure(url: str, platform: str, error: str, **kwargs):
+        recorded.update(url=url, platform=platform, error=error, source_url=kwargs.get("source_url"))
 
     async def fake_reaction(*_args, **_kwargs):
         return None
@@ -197,6 +197,9 @@ async def test_parser_handler_send_failure_recorded_as_send_phase(monkeypatch):
 
     assert recorded.get("platform") == "bilibili"
     assert recorded.get("error", "").startswith("发送段"), f"应以「发送段」标记, 实际 {recorded.get('error')!r}"
+    # 重试定位用的链接取消息原文里的绝对 URL（记录键仍是匹配片段）
+    assert recorded.get("url") == "bilibili.com/video/BV1xx411c7mD"
+    assert recorded.get("source_url") == text
 
 
 # ── 聊天任务入库接入(parser_handler → api.chat) ──────────────────────
@@ -238,9 +241,9 @@ async def _run_handler(monkeypatch, matchers_mod, *, send=None):
 
     from nonebot.matcher import current_event
 
+    from nonebot_plugin_parser.parsers import Platform
     from nonebot_plugin_parser.matchers import parser_handler
     from nonebot_plugin_parser.matchers.rule import SearchResult
-    from nonebot_plugin_parser.parsers import Platform
 
     class FakeParser:
         platform = Platform(name="bilibili", display_name="哔哩哔哩")
@@ -311,7 +314,8 @@ async def test_parser_handler_records_chat_task_failure_reason(monkeypatch, tmp_
     assert row["source"] == "chat"
     assert row["status"] == "failed"
     assert row["error_kind"] == "send_error"
-    assert row["error"] is not None and "发送段" in row["error"]
+    assert row["error"] is not None
+    assert "发送段" in row["error"]
 
 
 @pytest.mark.asyncio

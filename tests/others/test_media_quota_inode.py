@@ -10,6 +10,7 @@
 """
 
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -127,23 +128,27 @@ async def test_zero_ino_falls_back_to_per_link_billing(quota_env, tmp_path, monk
     src = _src(tmp_path)
     size = src.stat().st_size
 
-    real_stat = os.stat
+    # 在配额得知 inode 的入口把 st_ino 抹成 0。不 patch os.stat：Python 3.10 的 pathlib
+    # 在导入时就绑定了 os.stat，运行期替换对 Path.stat() 不生效（3.12 起才生效）
+    def _zero_ino(st):
+        return SimpleNamespace(st_mode=st.st_mode, st_dev=st.st_dev, st_ino=0, st_size=st.st_size)
 
-    class _FakeStat:
-        def __init__(self, st):
-            self.st_mode = st.st_mode  # pathlib.is_file 需要
-            self.st_dev = st.st_dev
-            self.st_ino = 0  # 模拟拿不到 inode 号的文件系统
-            self.st_size = st.st_size
+    real_link_or_copy_stat = media._link_or_copy_stat
+    real_iter_file_stats = media._iter_file_stats
 
-    def _zero_ino_stat(path, *args, **kwargs):
-        return _FakeStat(real_stat(path, *args, **kwargs))
+    def _link_then_zero_ino(src_path, dest):
+        return _zero_ino(real_link_or_copy_stat(src_path, dest))
 
-    monkeypatch.setattr(os, "stat", _zero_ino_stat)
+    def _iter_with_zero_ino(root):
+        return [_zero_ino(st) for st in real_iter_file_stats(root)]
+
+    monkeypatch.setattr(media, "_link_or_copy_stat", _link_then_zero_ino)
+    monkeypatch.setattr(media, "_iter_file_stats", _iter_with_zero_ino)
 
     await media.stage_path(src, media.task_media_dir("task-a"))
     await media.stage_path(src, media.task_media_dir("task-b"))
     assert media.quota.used == 2 * size, "无法判重 → 每次都计费"
+    assert media.quota.rebuild() == 2 * size, "重启重建同样逐文件计"
 
     await media.remove_task_dir("task-a")
     assert media.quota.used == size

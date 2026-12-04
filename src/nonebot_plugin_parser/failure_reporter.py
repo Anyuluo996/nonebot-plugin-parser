@@ -9,7 +9,7 @@ import re
 from enum import Enum
 from typing import Any
 
-import httpx
+import httpx  # noqa: F401  # 上报经 utils.http.new_client 创建客户端；保留本名供测试打桩 httpx.AsyncClient
 from nonebot import logger
 
 from .config import pconfig
@@ -72,7 +72,11 @@ async def report_failure_record(record: dict[str, Any]) -> ReportOutcome:
     }
 
     try:
-        async with httpx.AsyncClient(timeout=_REPORT_TIMEOUT) as client:
+        # 经统一出口创建：不读环境代理（容器全局 http_proxy 不该截走上报流量）、
+        # 证书校验跟随 parser_verify_ssl。此前裸调 httpx.AsyncClient 两项都是 httpx 默认值
+        from .utils.http import new_client
+
+        async with new_client(timeout=_REPORT_TIMEOUT) as client:
             resp = await client.post(url.rstrip("/") + "/api/report", json=payload)
     except Exception as e:
         logger.warning(f"失败上报异常（不影响主流程）: {e}")

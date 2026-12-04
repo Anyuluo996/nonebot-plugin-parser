@@ -304,21 +304,19 @@ class BaseParser:
         Returns:
             httpx.Response
         """
-        from httpx import AsyncClient
+        from ..utils.http import new_client
 
         client_headers = headers if headers is not None else self.headers
         client_timeout = timeout if timeout is not None else self.timeout
-        client_kwargs: dict[str, Any] = {
-            "headers": client_headers,
-            "verify": pconfig.verify_ssl,
-            "cookies": cookies,
-            "follow_redirects": follow_redirects,
-            "trust_env": trust_env,
-            "timeout": client_timeout,
-        }
-        if proxy is not None:
-            client_kwargs["proxy"] = proxy
-        async with AsyncClient(**client_kwargs) as client:
+        # 证书校验跟随 parser_verify_ssl；proxy 为 None 时不传（直连）
+        async with new_client(
+            headers=client_headers,
+            cookies=cookies,
+            follow_redirects=follow_redirects,
+            trust_env=trust_env,
+            timeout=client_timeout,
+            proxy=proxy,
+        ) as client:
             response = await client.request(
                 method,
                 url,
@@ -414,19 +412,11 @@ class BaseParser:
             proxy: httpx 代理（Proxy 对象或 URL 字符串）。默认 None 直连。
                 海外平台（如 TikTok）的短链重定向需显式传入，国内平台无需传。
         """
-        from httpx import AsyncClient
+        from ..utils.http import new_client
 
         headers = headers or COMMON_HEADER.copy()
-        client_kwargs: dict[str, Any] = {
-            "headers": headers,
-            "verify": pconfig.verify_ssl,
-            "follow_redirects": False,
-            "trust_env": False,
-            "timeout": COMMON_TIMEOUT,
-        }
-        if proxy is not None:
-            client_kwargs["proxy"] = proxy
-        async with AsyncClient(**client_kwargs) as client:
+        # 不读环境代理（国内短链直连，trust_env=False 是默认值）；证书校验跟随配置
+        async with new_client(headers=headers, follow_redirects=False, timeout=COMMON_TIMEOUT, proxy=proxy) as client:
             response = await client.get(url)
             if response.status_code >= 400:
                 response.raise_for_status()
@@ -451,19 +441,10 @@ class BaseParser:
         Args:
             proxy: httpx 代理（Proxy 对象或 URL 字符串）。默认 None 直连。
         """
-        from httpx import AsyncClient
+        from ..utils.http import new_client
 
         headers = headers or COMMON_HEADER.copy()
-        client_kwargs: dict[str, Any] = {
-            "headers": headers,
-            "verify": pconfig.verify_ssl,
-            "follow_redirects": True,
-            "trust_env": False,
-            "timeout": COMMON_TIMEOUT,
-        }
-        if proxy is not None:
-            client_kwargs["proxy"] = proxy
-        async with AsyncClient(**client_kwargs) as client:
+        async with new_client(headers=headers, follow_redirects=True, timeout=COMMON_TIMEOUT, proxy=proxy) as client:
             response = await client.get(url)
             if response.status_code >= 400:
                 response.raise_for_status()

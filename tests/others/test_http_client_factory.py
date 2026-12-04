@@ -1,7 +1,7 @@
 """httpx 客户端统一出口 ``utils.http.new_client``（F16）。
 
 项目约定两项：默认不读环境代理（``trust_env=False``，国内平台直连）、证书校验跟随
-``parser_verify_ssl``。此前失败上报与 QQ 音乐增强引擎客户端裸调 ``httpx.AsyncClient``，
+``parser_verify_ssl``。此前 QQ 音乐增强引擎客户端裸调 ``httpx.AsyncClient``，
 两项都是 httpx 默认值（读环境代理、强制校验）；下载层的 rich 进度条在无终端的服务
 进程里也照常为每个下载起刷新任务。
 
@@ -170,24 +170,6 @@ async def test_redirect_helpers_go_through_factory(monkeypatch, func):
     assert seen["kwargs"]["proxy"] == _PROXY
 
 
-async def test_failure_reporter_goes_through_factory(monkeypatch):
-    """失败上报此前裸调 httpx：读环境代理且强制校验证书；现在与项目约定一致。"""
-    from nonebot_plugin_parser import failure_reporter as fr
-    from nonebot_plugin_parser.config import Config, pconfig
-
-    monkeypatch.setattr(Config, "failure_report_enabled", property(lambda self: True))
-    monkeypatch.setattr(Config, "failure_report_url", property(lambda self: "http://localhost:9999"))
-    seen = _fake_client(monkeypatch, post_status=200)
-    calls = _spy_factory(monkeypatch)
-
-    outcome = await fr.report_failure_record({"url": "https://example.com/x", "platform": "bilibili"})
-
-    assert outcome is fr.ReportOutcome.ACCEPTED
-    assert calls == [{"timeout": fr._REPORT_TIMEOUT}]
-    assert seen["kwargs"]["trust_env"] is False, "上报不读环境代理"
-    assert seen["kwargs"]["verify"] == pconfig.verify_ssl
-
-
 async def test_qqmusic_engine_client_goes_through_factory(monkeypatch):
     """QQ 音乐增强引擎客户端：timeout / follow_redirects 原样；不读环境代理、证书跟随配置。"""
     from nonebot_plugin_parser.config import pconfig
@@ -224,12 +206,11 @@ async def test_qqmusic_engine_client_goes_through_factory(monkeypatch):
 
 
 def test_call_sites_no_longer_construct_httpx_directly():
-    """防回归：四处调用点不再直接 new httpx.AsyncClient（经 utils.http.new_client）。"""
-    from nonebot_plugin_parser import failure_reporter
+    """防回归：各调用点不再直接 new httpx.AsyncClient（经 utils.http.new_client）。"""
     from nonebot_plugin_parser.parsers import base
     from nonebot_plugin_parser.parsers.qqmusic import api
 
-    for module in (base, failure_reporter, api):
+    for module in (base, api):
         source = Path(module.__file__).read_text(encoding="utf-8")
         assert "AsyncClient(" not in source, f"{module.__name__} 仍在直接构造 httpx.AsyncClient"
         assert "new_client" in inspect.getsource(module)

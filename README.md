@@ -475,18 +475,13 @@ parser_api_media_quota_mb=2048
 # 媒体 URL 签名有效期（秒）；签名每次 GET 任务时现签，晚取晚发不过期
 parser_api_media_sig_ttl=3600
 
-# [可选] 解析失败链接定时重试（L2，无消息上下文，成功不回推）
+# [可选] 解析失败链接本地记录 + 定时重试（记录到 data_dir/parse_failures.json；
+# 重试无消息上下文，成功不回推）
 parser_failure_retry_enabled=true
 # 重试间隔（分钟）
 parser_failure_retry_interval=10
-# 单条失败链接最大重试次数，超过后停止重试（0 表示不重试、直接进入上报/标记）
+# 单条失败链接最大重试次数，达到后停止重试（0 表示不重试）
 parser_failure_retry_max=3
-
-# [可选] 解析失败链接上报到远程服务器（L3，需自建接收服务，见 deploy/failure-server/），默认关闭
-parser_failure_report_enabled=false
-# 接收服务基础地址（客户端自动追加 /api/report 路径），上报无需密钥，
-# 服务端靠 URL 域名白名单 + platform 枚举 + 限流防滥用
-parser_failure_report_url=""
 
 # [可选] 跨机解析结果缓存（相同链接复用上次完整解析结果，不重复解析/下载）
 # 聊天链路与 API 自动共享：聊天命中直发渲染产物（跳过解析+渲染），解析成功也会种缓存；

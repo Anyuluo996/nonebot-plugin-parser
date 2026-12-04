@@ -1,6 +1,0 @@
-# 直接依赖的声明处（带版本下界）。requirements.txt 由 uv 从本文件编译出精确
-# 版本，勿手改；升级依赖时改这里再重新生成：
-#   uv pip compile requirements.in -o requirements.txt --python-version 3.12 --python-platform linux
-fastapi>=0.115.0
-uvicorn[standard]>=0.30.0
-pydantic>=2.0.0

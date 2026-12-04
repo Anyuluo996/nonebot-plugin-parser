@@ -142,7 +142,7 @@ async def test_tip_exception_branch_unchanged(monkeypatch, tmp_path):
 
 
 async def test_generic_exception_still_recorded_and_raised(monkeypatch, tmp_path):
-    """T-F01-3：普通异常仍记 failure（带 report_url）、fail 表情、上抛。"""
+    """T-F01-3：普通异常仍记 failure（带 source_url）、fail 表情、上抛。"""
     from nonebot_plugin_parser.exception import ParseException
 
     _, seen = await _handler_env(monkeypatch, tmp_path, exc=ParseException("结构改版"))
@@ -156,7 +156,7 @@ async def test_generic_exception_still_recorded_and_raised(monkeypatch, tmp_path
     assert len(seen["failures"]) == 1
     _args, kwargs = seen["failures"][0]
     assert kwargs["url"] == "music.163.com/song?id=123456"  # 记录键仍是匹配片段
-    assert kwargs["report_url"] == "https://music.163.com/song?id=123456", "上报链接应取消息原文里的绝对 URL"
+    assert kwargs["source_url"] == "https://music.163.com/song?id=123456", "重试定位用的链接应取消息原文里的绝对 URL"
     assert kwargs["platform"] == "netease"
     assert kwargs["error"].startswith("ParseException")
 

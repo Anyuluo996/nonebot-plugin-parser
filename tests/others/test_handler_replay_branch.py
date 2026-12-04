@@ -242,7 +242,7 @@ async def test_replay_partial_send_failure_is_final(clean_caches, monkeypatch, t
     assert seen["parses"] == 0, "已部分发出，重发会重复 —— 不回源"
     assert seen["cleanups"] == [], "媒体已用于已发出的消息，不清场"
     assert [f["url"] for f in seen["failures"]] == [_MATCHED]
-    assert seen["failures"][0]["report_url"] == _TEXT, "上报链接取消息原文里的绝对 URL"
+    assert seen["failures"][0]["source_url"] == _TEXT, "重试定位用的链接取消息原文里的绝对 URL"
     assert seen["failures"][0]["error"].startswith("发送段 RuntimeError")
     assert seen["failures"][0]["platform"] == "bilibili"
     assert seen["reactions"] == ["resolving", "fail"]

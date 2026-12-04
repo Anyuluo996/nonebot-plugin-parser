@@ -3,7 +3,7 @@
 职责：校验 → 去重 → 建任务 → 信号量限流执行 → 序列化转存 → 写库。
 复用与 QQ 消息链路完全相同的解析管线（``find_parser_for_url`` 共享运行态
 parser 实例的凭据/连接池；``parse_with_retry`` 自带顶层超时与指数退避重试，
-且其失败**不写** failure_store、不上报 L3 —— 失败记录只发生在 matcher 层，
+且其失败**不写** failure_store —— 失败记录只发生在 matcher 层，
 API 任务的失败不会污染 QQ 链路的失败重试队列）。
 
 取消语义（DELETE / shutdown / TTL 清理共用）：

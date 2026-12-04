@@ -268,17 +268,13 @@ class Config(BaseModel):
     parser_tdl_proxy: str | None = None
     """tdl 专用代理（tdl 不读 http_proxy 环境变量，必须显式 --proxy），为空时沿用 parser_proxy"""
 
-    # ── 解析失败链接收集：重试(L2) + 上报(L3) ──────────────────────────
+    # ── 解析失败链接收集：本地记录(L1) + 定时重试(L2) ──────────────────
     parser_failure_retry_enabled: bool = True
     """是否启用失败链接定时重试（L2）"""
     parser_failure_retry_interval: int = Field(default=10, ge=1)
     """失败链接重试间隔（分钟）。必须 >=1：apscheduler interval 触发器的间隔不可为 0。"""
     parser_failure_retry_max: int = Field(default=3, ge=0)
-    """失败链接最大重试次数，超过后停止重试（0 表示不重试、直接进入上报/标记）"""
-    parser_failure_report_enabled: bool = False
-    """是否启用失败链接上报到远程服务器（L3），默认关闭"""
-    parser_failure_report_url: str | None = None
-    """失败链接上报地址（HTTP，通常经 nginx 反代 + HTTPS）"""
+    """失败链接最大重试次数，达到后停止重试（0 表示不重试）"""
 
     # ── 异步解析 API（POST 提交链接拿任务 ID → GET 轮询结果） ─────────
     parser_api_enabled: bool = False
@@ -707,16 +703,6 @@ class Config(BaseModel):
     def failure_retry_max(self) -> int:
         """失败链接最大重试次数"""
         return self.parser_failure_retry_max
-
-    @property
-    def failure_report_enabled(self) -> bool:
-        """是否启用失败链接上报"""
-        return self.parser_failure_report_enabled
-
-    @property
-    def failure_report_url(self) -> str | None:
-        """失败链接上报地址"""
-        return self.parser_failure_report_url
 
     @property
     def api_enabled(self) -> bool:

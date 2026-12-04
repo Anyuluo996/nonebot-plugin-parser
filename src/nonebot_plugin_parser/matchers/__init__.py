@@ -50,9 +50,8 @@ from ..parsers import ParseResult, BilibiliParser
 from ..renders import get_renderer
 from ..exception import TipException, IgnoreException
 from ..parse_retry import parse_with_retry
-from ..failure_store import record_failure
+from ..failure_store import record_failure, extract_source_url
 from ..session_profile import session_profile
-from ..failure_reporter import extract_report_url
 
 if TYPE_CHECKING:
     # F10 后 parsers 顶层导出的各 XxxParser 类型是 type[BaseParser] | None（导入隔离
@@ -414,7 +413,7 @@ async def _parse(run: _ParseRun) -> ParseResult:
     （下载在 tempdir/aiofiles async with 内，取消触发 __aexit__ 清理），代价是浪费并发
     槽与带宽，属已接受的短期取舍。真正挂起的 parser 记进 failure_store 后，L2 重试
     （_PER_RETRY_TIMEOUT=60s < parse_timeout）大概率同样挂起 —— L2 尽力而为，最坏消耗
-    retry 次数后标记 reported，不会无限重试。
+    retry 次数后停止，不会无限重试。
     """
     try:
         return await parse_with_retry(run.parser, run.ctx.keyword, run.sr.searched)
@@ -442,7 +441,7 @@ async def _handle_send_error(run: _ParseRun, send_err: Exception, *, replayed: b
         url=run.ctx.url,
         platform=run.parser.platform.name,
         error=msg,
-        report_url=extract_report_url(run.sr.searched),
+        source_url=extract_source_url(run.sr.searched),
     )
     await HOOKS.on_send_error(run.ctx, msg)
     await safe_reaction(run.event, "fail")
@@ -476,7 +475,7 @@ async def _handle_failure(run: _ParseRun, e: Exception) -> None:
         url=run.ctx.url,
         platform=run.parser.platform.name,
         error=error_msg,
-        report_url=extract_report_url(run.sr.searched),
+        source_url=extract_source_url(run.sr.searched),
     )
     await HOOKS.on_failure(run.ctx, "timeout" if run.timed_out else "parse_error", error_msg)
     await safe_reaction(run.event, "fail")

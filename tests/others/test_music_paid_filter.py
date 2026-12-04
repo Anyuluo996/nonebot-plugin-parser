@@ -110,13 +110,22 @@ async def test_search_netease_filters_vip_when_not_logged_in(monkeypatch):
     monkeypatch.setattr(
         BaseParser,
         "request",
-        AsyncMock(return_value=_mock_response(200, {"result": {"songs": [
-            _netease_song(1, "免费1", 0),
-            _netease_song(2, "VIP1", 1),
-            _netease_song(3, "免费2", 0),
-            _netease_song(4, "VIP2", 1),
-            _netease_song(5, "低音质免费", 8),
-        ]}})),
+        AsyncMock(
+            return_value=_mock_response(
+                200,
+                {
+                    "result": {
+                        "songs": [
+                            _netease_song(1, "免费1", 0),
+                            _netease_song(2, "VIP1", 1),
+                            _netease_song(3, "免费2", 0),
+                            _netease_song(4, "VIP2", 1),
+                            _netease_song(5, "低音质免费", 8),
+                        ]
+                    }
+                },
+            )
+        ),
     )
     from nonebot_plugin_parser.music_search import search_netease
 
@@ -140,10 +149,19 @@ async def test_search_netease_keeps_vip_when_logged_in(monkeypatch):
     monkeypatch.setattr(
         BaseParser,
         "request",
-        AsyncMock(return_value=_mock_response(200, {"result": {"songs": [
-            _netease_song(1, "免费", 0),
-            _netease_song(2, "VIP", 1),
-        ]}})),
+        AsyncMock(
+            return_value=_mock_response(
+                200,
+                {
+                    "result": {
+                        "songs": [
+                            _netease_song(1, "免费", 0),
+                            _netease_song(2, "VIP", 1),
+                        ]
+                    }
+                },
+            )
+        ),
     )
     parser = BaseParser()
     items = await search_netease(parser, "测试", limit=5)
@@ -159,11 +177,21 @@ async def test_search_kugou_filters_paid(monkeypatch):
     monkeypatch.setattr(
         BaseParser,
         "request",
-        AsyncMock(return_value=_mock_response(200, {"errcode": 0, "data": {"info": [
-            {"hash": "h1", "songname": "免费", "singername": "歌手A", "duration": 200, "pay_type": 0},
-            {"hash": "h2", "songname": "付费", "singername": "歌手B", "duration": 200, "pay_type": 3},
-            {"hash": "h3", "songname": "免费2", "singername": "歌手C", "duration": 200, "pay_type": 0},
-        ]}})),
+        AsyncMock(
+            return_value=_mock_response(
+                200,
+                {
+                    "errcode": 0,
+                    "data": {
+                        "info": [
+                            {"hash": "h1", "songname": "免费", "singername": "歌手A", "duration": 200, "pay_type": 0},
+                            {"hash": "h2", "songname": "付费", "singername": "歌手B", "duration": 200, "pay_type": 3},
+                            {"hash": "h3", "songname": "免费2", "singername": "歌手C", "duration": 200, "pay_type": 0},
+                        ]
+                    },
+                },
+            )
+        ),
     )
     parser = BaseParser()
     items = await search_kugou(parser, "测试", limit=5)
@@ -239,4 +267,3 @@ def test_search_item_display():
     item = SearchItem(platform="netease", song_id="1", name="晴天", artist="周杰伦")
     assert item.display == "晴天 - 周杰伦"
     assert item.platform_display == "网易云"
-

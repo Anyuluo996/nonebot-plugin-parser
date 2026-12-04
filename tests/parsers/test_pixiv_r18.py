@@ -1,4 +1,5 @@
 """测试 Pixiv R18/R-18G 拦截逻辑"""
+
 import os
 
 import pytest
@@ -24,13 +25,7 @@ def _make_illust_body(x_restrict: int = 0) -> dict:
 
 
 def _make_pages_body() -> list:
-    return [
-        {
-            "urls": {
-                "original": "https://i.pixiv.net/img-original/img/2024/01/01/00/00/00/999999999_p0.jpg"
-            }
-        }
-    ]
+    return [{"urls": {"original": "https://i.pixiv.net/img-original/img/2024/01/01/00/00/00/999999999_p0.jpg"}}]
 
 
 class MockIllustResponse:

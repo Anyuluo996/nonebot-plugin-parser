@@ -1,10 +1,16 @@
 """matcher 包入口。
 
 本模块只保留**核心解析调度**与不依赖凭据/点歌/Telegram 登录的基础命令:
-- ``KEYWORD_PARSER_MAP`` 及其访问器 (``get_parser`` / ``get_parser_by_type``)
 - 解析结果缓存 ``_RESULT_CACHE`` 与 ``parser_handler``
 - ``bm`` / ``ym`` / ``blogin`` 命令
-- ``register_parser_matcher`` (启动时按已启用平台注册 keyword matcher)
+- ``register_parser_matcher`` (启动时注册 keyword matcher; 实例化与注册表登记
+  委托 :func:`parsers.registry.register_parser_instances`)
+
+运行态注册表 ``KEYWORD_PARSER_MAP`` 及访问器 (``get_parser`` / ``get_parser_by_type``
+/ ``find_parser_for_url``) 的**定义**已下沉到 :mod:`parsers.registry` 中立模块
+(与 ``platform_switch`` 同一理由：api / failure_retry / parsers.base 需要访问注册表
+但不应反向依赖触发层)；本模块按原符号 re-export 同一对象，外部导入路径与测试
+monkeypatch 点不变。
 
 凭据管理 / 用户授权与黑名单 / Telegram 登录(2FA) / 点歌 等命令已拆到子模块:
 - :mod:`matchers.credential`  网易云/QQ音乐登录登出 + 抖音 ttwid/cookie
@@ -14,14 +20,14 @@
 
 子模块的命令注册(装饰器 / ``_register_*()``)在 import 时即执行, 故本模块末尾
 ``from . import credential, admin, tg_login, music`` 触发注册。
-``music`` 依赖本模块的 ``_send_parse_result`` / ``get_parser_by_type``, 用函数级
-懒导入规避循环; 故 ``from . import music`` 必须在二者定义之后(均位于文件前部, 满足)。
+``music`` 依赖本模块的 ``_send_parse_result`` 与运行态注册表, 用函数级懒导入规避
+循环; 故 ``from . import music`` 必须在二者定义之后(均位于文件前部, 满足)。
 """
 
 import re
 import asyncio
 from copy import deepcopy
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, cast
 
 from nonebot import logger, get_driver, on_command
 from nonebot.params import CommandArg
@@ -36,64 +42,42 @@ from ..utils import LimitedSizeDict
 from .filter import is_tg_authorized, is_platform_enabled
 from ..config import gconfig, pconfig
 from ..helper import UniHelper, UniMessage
-from ..parsers import BaseParser, ParseResult, BilibiliParser
+from ..parsers import ParseResult, BilibiliParser
 from ..renders import get_renderer
-from ..exception import TipException, ParseException, IgnoreException
+from ..exception import TipException, IgnoreException
 from ..parse_retry import parse_with_retry
 from ..failure_store import record_failure
 from ..failure_reporter import extract_report_url
 
-
-def _get_enabled_parser_classes() -> list[type[BaseParser]]:
-    disabled_platforms = set(pconfig.disabled_platforms)
-    all_subclass = BaseParser.get_all_subclass()
-    return [_cls for _cls in all_subclass if _cls.platform.name not in disabled_platforms]
-
-
-# 关键词 -> Parser 映射
-KEYWORD_PARSER_MAP: dict[str, BaseParser] = {}
-T = TypeVar("T", bound=BaseParser)
-
-
-def get_parser(keyword: str) -> BaseParser:
-    return KEYWORD_PARSER_MAP[keyword]
-
-
-def get_parser_by_type(parser_type: type[T]) -> T:
-    for parser in KEYWORD_PARSER_MAP.values():
-        if isinstance(parser, parser_type):
-            return parser
-    raise ValueError(f"未找到类型为 {parser_type} 的 parser 实例")
-
-
-def find_parser_for_url(url: str) -> BaseParser | None:
-    """遍历已注册 parser 实例，找第一个 search_url 能匹配该 url 的；无匹配返回 None。
-
-    直接复用 ``KEYWORD_PARSER_MAP`` 里运行态的 parser 实例（与用户消息走的是同一批），
-    而非另起 ``parser_cls()``。这样凭据缓存（如 BilibiliParser._credential）、cookies
-    文件、连接池在主流程与旁路流程（failure_retry 重试 / api 异步任务）间共享，
-    避免重复加载凭据 / 并发写同一 cookies 文件。
-    """
-    for parser in KEYWORD_PARSER_MAP.values():
-        try:
-            parser.search_url(url)  # 不匹配会抛 ParseException
-            return parser
-        except ParseException:
-            continue
-    return None
+if TYPE_CHECKING:
+    # F10 后 parsers 顶层导出的各 XxxParser 类型是 type[BaseParser] | None（导入隔离
+    # 的代价），不含平台专有信息。本模块 bm / ym / blogin 需要平台专有属性，这里仅
+    # 类型检查期引入真实类，供调用点把已收窄的类 cast 回精确类型（运行时零开销）。
+    from ..parsers.youtube import YouTubeParser as _YouTubeParserType
+    from ..parsers.bilibili import BilibiliParser as _BilibiliParserType
+from ..parsers.registry import (
+    KEYWORD_PARSER_MAP as KEYWORD_PARSER_MAP,
+)
+from ..parsers.registry import (
+    get_parser as get_parser,
+)
+from ..parsers.registry import (
+    get_parser_by_type as get_parser_by_type,
+)
+from ..parsers.registry import (
+    find_parser_for_url as find_parser_for_url,
+)
+from ..parsers.registry import (
+    register_parser_instances,
+)
 
 
 @get_driver().on_startup
 def register_parser_matcher():
-    enabled_classes = _get_enabled_parser_classes()
-
-    enabled_platforms = []
-    for _cls in enabled_classes:
-        parser = _cls()
-        enabled_platforms.append(parser.platform.display_name)
-        for keyword, _ in _cls._key_patterns:
-            KEYWORD_PARSER_MAP[keyword] = parser
-    logger.info(f"启用平台: {', '.join(sorted(enabled_platforms))}")
+    """注册 keyword matcher。实例化与注册表登记在 registry.register_parser_instances
+    （幂等，含逐平台实例化失败隔离），本钩子只负责"建 matcher"。
+    """
+    enabled_classes = register_parser_instances()
 
     patterns = [p for _cls in enabled_classes for p in _cls._key_patterns]
     matcher = on_keyword_regex(*patterns)
@@ -486,6 +470,9 @@ async def parser_handler(
         raise
 
 
+_BILI_UNAVAILABLE_TIP = "B 站解析器当前不可用（导入失败或平台已被关闭）"
+
+
 @on_command("bm", priority=3, block=True, rule=auth.not_blacklisted()).handle()
 @UniHelper.with_reaction
 async def _(message: Message = CommandArg()):
@@ -497,7 +484,16 @@ async def _(message: Message = CommandArg()):
     bvid, page_num = matched.group(1), matched.group(2)
     page_idx = int(page_num) if page_num else 0
 
-    parser = get_parser_by_type(BilibiliParser)
+    # F10 导入隔离后 BilibiliParser 可能为 None（模块导入失败）；先收窄类型，
+    # 平台被关闭（无运行态实例）的情形仍由 get_parser_by_type 的 ValueError 表达
+    bili_cls = BilibiliParser
+    if bili_cls is None:
+        await UniMessage(_BILI_UNAVAILABLE_TIP).finish()
+    bili_cls = cast("type[_BilibiliParserType]", bili_cls)
+    try:
+        parser = get_parser_by_type(bili_cls)
+    except ValueError:
+        await UniMessage(_BILI_UNAVAILABLE_TIP).finish()
 
     _, _, audio_url, audio_backups = await parser.extract_download_urls(bvid=bvid, page_index=page_idx)
     if not audio_url:
@@ -528,7 +524,15 @@ if YTDLP_DOWNLOADER is not None:
     @UniHelper.with_reaction
     async def _(message: Message = CommandArg()):
         text = message.extract_plain_text()
-        parser = get_parser_by_type(YouTubeParser)
+        # F10 导入隔离后 YouTubeParser 可能为 None（模块导入失败）；先收窄类型
+        yt_cls = YouTubeParser
+        if yt_cls is None:
+            await UniMessage("油管解析器当前不可用（导入失败或平台已被关闭）").finish()
+        yt_cls = cast("type[_YouTubeParserType]", yt_cls)
+        try:
+            parser = get_parser_by_type(yt_cls)
+        except ValueError:
+            await UniMessage("油管解析器当前不可用（导入失败或平台已被关闭）").finish()
         # search_url 不匹配时是抛 ParseException 而非返回 None（原 if not matched
         # 是死分支，垃圾输入直接以未捕获异常冒出，用户无提示）
         from ..parsers.base import ParseException
@@ -553,7 +557,15 @@ if YTDLP_DOWNLOADER is not None:
 
 @on_command("blogin", block=True, permission=auth.private_authorized(auth.BILI_LOGIN)).handle()
 async def _():
-    parser = get_parser_by_type(BilibiliParser)
+    # 同 bm：先收窄 None（导入失败），平台被关闭仍由 ValueError 表达
+    bili_cls = BilibiliParser
+    if bili_cls is None:
+        await UniMessage(_BILI_UNAVAILABLE_TIP + "，无法扫码登录").finish()
+    bili_cls = cast("type[_BilibiliParserType]", bili_cls)
+    try:
+        parser = get_parser_by_type(bili_cls)
+    except ValueError:
+        await UniMessage(_BILI_UNAVAILABLE_TIP + "，无法扫码登录").finish()
     qrcode = await parser.login_with_qrcode()
     await UniMessage(await UniHelper.img_seg(qrcode)).send()
     async for msg in parser.check_qr_state():
@@ -562,7 +574,7 @@ async def _():
 
 # ── 触发子模块命令注册 ──────────────────────────────────────────────
 # credential / admin / tg_login 不依赖本模块内部符号, 可任意顺序导入;
-# music 通过函数级懒导入取用 _send_parse_result / get_parser_by_type(已在上文定义),
+# music 通过函数级懒导入取用 _send_parse_result 与运行态注册表(已在上文定义),
 # 故此处 import 安全。每个子模块在自身 import 时执行 _register_*() / 装饰器注册命令。
 from . import admin, music, tg_login, credential  # noqa: F401
 

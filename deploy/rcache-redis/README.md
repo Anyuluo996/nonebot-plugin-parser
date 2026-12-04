@@ -8,7 +8,8 @@
 ```bash
 cd deploy/rcache-redis   # 上传到服务器后的目录
 cp redis.conf.example redis.conf && chmod 600 redis.conf
-# 编辑 redis.conf：bind 改本机内网地址；两处 <密码> 填同一个 openssl rand -hex 32 的值
+# 编辑 redis.conf：bind 改本机内网地址；唯一一处 >密码 填 openssl rand -hex 32 生成的值
+# （模板里 <本机内网可达地址> 与 >密码 共两个占位符；插件一律以 pcache 用户连接）
 docker compose up -d
 # 验证
 docker exec rcache-redis redis-cli -u "redis://pcache:<密码>@127.0.0.1:6379/0" ping
@@ -30,6 +31,9 @@ PARSER_RCACHE_TTL=86400
 - `PARSER_RCACHE_INSTANCE_ID` 各机唯一；`PEER_MAP` 每台配置「其它实例 → 其 API 地址」。
 - `SHARED_SECRET` 必须各机一致且**独立于 API token**；轮换会使全部缓存条目失效。
 - Redis 不可用时一切照旧（按未命中降级，熔断 30s），不影响解析主流程。
+- `pcache` ACL 里的 `+scan` 是后加的（供 `par查看缓存`/`par删除缓存` 管理命令枚举
+  `pcache:*` 条目）：**老部署**的 redis.conf 里没有它，需要手动在 ACL 行补上 `+scan`
+  并执行 `redis-cli ACL RELOAD`，否则管理命令枚举条目会失败。
 - 命中含媒体的结果时经对端媒体端点拉取文件（签名 URL 免 header），要求对端
   `PARSER_API_*` 正常且各机时钟经 NTP 同步。
 

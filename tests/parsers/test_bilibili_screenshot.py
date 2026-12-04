@@ -1,4 +1,5 @@
 """B站短链重定向到无 handler 页面时浏览器截图兜底的回归测试"""
+
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -16,8 +17,7 @@ async def test_short_link_screenshot_fallback(monkeypatch):
     _, searched = parser.search_url("b23.tv/MyxuBs8")
 
     mall_url = (
-        "https://mall.bilibili.com/neul-next/detailuniversal/detail.html"
-        "?itemsId=13656308&page=detailuniversal_detail"
+        "https://mall.bilibili.com/neul-next/detailuniversal/detail.html?itemsId=13656308&page=detailuniversal_detail"
     )
 
     monkeypatch.setattr(parser, "get_redirect_url", AsyncMock(return_value=mall_url))

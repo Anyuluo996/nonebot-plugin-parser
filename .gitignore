@@ -148,10 +148,10 @@ pyrightconfig.json
 !.vscode/extensions.json
 !.vscode/*.code-snippets
 
-# localstorage use cwd
-cache
-data
-config
+# localstorage use cwd (仅仓库根目录, 不遮蔽子目录同名文件)
+/cache
+/data
+/config
 
 # macOS
 .DS_Store
@@ -172,7 +172,7 @@ docs/tdl-login-implementation.md
 .zcode/
 
 # 本地调试脚本（网易云扫码测试、B站 CDN 实测等，不随项目发布）
-scripts/
+/scripts/
 
 # 本地 issue 分析草稿（同目录另有入库的分析文档）
 docs/issues/REPLY_FORCE_PARSE_AND_CARD_SUPPORT.md

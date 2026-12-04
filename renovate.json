@@ -43,11 +43,10 @@
       "enabled": false
     },
     {
-      "description": "pydantic-v1 组刻意锁 <2.0.0 用于 v1 兼容性测试，不要放宽其上界",
-      "matchPackageNames": ["pydantic"],
-      "matchDepTypes": ["dependency-groups"],
-      "matchPackagePatterns": ["^pydantic"],
-      "enabled": false
+      "description": "pip requirements 锁定文件只在 deploy/ 部署目录启用自动更新（由 requirements.in 经 uv pip compile 生成）",
+      "matchManagers": ["pip_requirements"],
+      "matchFileNames": ["deploy/**"],
+      "enabled": true
     },
     {
       "description": "renovatebot/github-action 升级会影响 Renovate 自身运行，跨大版本风险高，需手动评估，暂不自动升级",

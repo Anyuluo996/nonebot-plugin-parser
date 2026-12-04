@@ -9,7 +9,7 @@
 
 ``<prefix>`` = ``parser_force_prefix``, 未配置默认 ``par``。
 
-依赖 ``__init__`` 的 ``_send_parse_result`` / ``get_parser_by_type``:
+依赖 ``__init__`` 的 ``_send_parse_result`` 与运行态注册表 (``KEYWORD_PARSER_MAP``):
 为避免 ``__init__`` ↔ ``music`` 循环导入, 这里用**函数级懒导入**取用。
 """
 
@@ -40,22 +40,41 @@ _SERVICE_ALIASES: dict[str, music_search.PlatformName] = {
 _DEFAULT_ORDER_PLATFORMS: list[music_search.PlatformName] = ["netease", "qqmusic", "kugou"]
 
 
+def _find_registered_parser(parser_type: type[BaseParser] | None) -> BaseParser:
+    """在 matchers 命名空间的运行态注册表里按 Parser 类找实例。
+
+    不经 ``registry.get_parser_by_type``：后者读的是 registry 命名空间的 map，而回归
+    测试 monkeypatch 的是 ``matchers.KEYWORD_PARSER_MAP``（生产态二者是同一对象，见
+    matchers 顶层的 re-export）。语义与 registry 版一致：按 id 去重后匹配类型；
+    找不到或 ``parser_type`` 为 None（该平台解析器模块导入失败）都抛 ``ValueError``。
+    """
+    from . import KEYWORD_PARSER_MAP
+
+    if parser_type is None:
+        raise ValueError("该平台解析器不可用（模块导入失败或平台已被关闭）")
+    seen: set[int] = set()
+    for parser in KEYWORD_PARSER_MAP.values():
+        if id(parser) in seen:
+            continue
+        seen.add(id(parser))
+        if isinstance(parser, parser_type):
+            return parser
+    raise ValueError(f"未找到类型为 {parser_type} 的 parser 实例")
+
+
 def _get_music_parser(platform: music_search.PlatformName) -> BaseParser:
     """按 platform 取已注册的音乐 Parser 实例。
 
-    ``get_parser_by_type`` 在目标平台被 ``parser_disabled_platforms`` 关掉（或 QQ
-    音乐缺包）时抛 ``ValueError``；这里统一转成 ``TipException`` —— 调用方只处理
-    业务提示异常，ValueError 漏出去会让 ``par<序号>`` 选择走通用 except 报
-    「解析失败,请稍后重试」，把「平台被关闭」这类可读原因丢掉。
+    目标平台被 ``parser_disabled_platforms`` 关掉（或 QQ 音乐缺包/解析器导入失败）
+    时抛 ``ValueError``；这里统一转成 ``TipException`` —— 调用方只处理业务提示异常，
+    ValueError 漏出去会让 ``par<序号>`` 选择走通用 except 报「解析失败,请稍后重试」，
+    把「平台被关闭」这类可读原因丢掉。
     """
-    # 懒导入避免与 matchers/__init__ 循环
-    from . import get_parser_by_type
-
     try:
         if platform == "netease":
-            return get_parser_by_type(NCMParser)
+            return _find_registered_parser(NCMParser)
         if platform == "kugou":
-            return get_parser_by_type(KuGouParser)
+            return _find_registered_parser(KuGouParser)
         if platform == "qqmusic":
             from ..parsers import _QQMUSIC_AVAILABLE
 
@@ -63,7 +82,7 @@ def _get_music_parser(platform: music_search.PlatformName) -> BaseParser:
                 raise TipException("搜索失败,请稍后重试")
             from ..parsers import QQMusicParser
 
-            return get_parser_by_type(QQMusicParser)
+            return _find_registered_parser(QQMusicParser)
     except ValueError as e:
         raise TipException("搜索失败,请稍后重试") from e
     raise TipException("搜索失败,请稍后重试")
@@ -73,14 +92,14 @@ def _get_http_parser() -> BaseParser | None:
     """取一个已注册的 Parser 实例，仅用于复用其 HTTP 请求封装（代理/UA/cookie）。
 
     搜索请求本身与服务无关，优先借网易云（历史上默认）；但网易云被
-    ``parser_disabled_platforms`` 关掉时 ``get_parser_by_type(NCMParser)`` 会抛
+    ``parser_disabled_platforms`` 关掉（或 NCMParser 导入失败）时查不到实例会抛
     ``ValueError`` —— 旧实现没接住，整组点歌命令（含 qq/酷狗）静默无回复。
     这里回退到 ``KEYWORD_PARSER_MAP`` 里任一已注册实例（懒导入，不新增顶层依赖）。
     """
-    from . import KEYWORD_PARSER_MAP, get_parser_by_type
+    from . import KEYWORD_PARSER_MAP
 
     try:
-        return get_parser_by_type(NCMParser)
+        return _find_registered_parser(NCMParser)
     except ValueError:
         pass
     for parser in KEYWORD_PARSER_MAP.values():

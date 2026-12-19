@@ -5,12 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Media Card</title>
     <style>
-      {% if font %}
-      @font-face {
-        font-family: 'CustomFont';
-        src: url('{{ font | safe }}') format('opentype');
-      }
-      {% endif %}
+      {{ font_faces | safe }}
 
       :root {
         /* ── 默认配色 (fallback) ── */
@@ -108,7 +103,7 @@
       * { box-sizing: border-box; margin: 0; padding: 0; }
 
       body {
-        font-family: {% if font %}'CustomFont', {% endif %}"Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        font-family: {{ font_family | safe }};
         width: 800px;
         padding: 14px;
         background: linear-gradient(160deg, var(--grad-from) 0%, var(--grad-via) 50%, var(--grad-to) 100%);

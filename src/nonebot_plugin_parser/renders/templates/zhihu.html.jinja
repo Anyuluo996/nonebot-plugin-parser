@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>知乎问题</title>
     <style>
+      {{ font_faces | safe }}
+
       :root {
         --primary: #1772f6;
         --bg: #f6f6f6;
@@ -23,7 +25,7 @@
       * { box-sizing: border-box; margin: 0; padding: 0; }
 
       body {
-        font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        font-family: {{ font_family | safe }};
         width: 720px;
         padding: 20px;
         background: var(--bg);
@@ -295,16 +297,13 @@
       </div>
 
       {% set content = answer.content %}
-      {% set has_text = false %}
-      {% for item in content %}
-      {% if item is string %}{% set has_text = true %}{% endif %}
-      {% endfor %}
+      {# 文本段落先筛出来: Jinja 里循环内的赋值出不了循环, 在循环里置标志位外面读不到,
+         回答正文因此一直被画成「仅图片或无文字内容」 #}
+      {% set texts = content | select("string") | list %}
 
-      {% if has_text %}
+      {% if texts %}
       <div class="answer-body">
-        {% for item in content %}
-        {% if item is string %}<p>{{ item }}</p>
-        {% endif %}
+        {% for item in texts %}<p>{{ item }}</p>
         {% endfor %}
       </div>
       {% else %}

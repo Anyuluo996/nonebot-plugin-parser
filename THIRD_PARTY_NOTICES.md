@@ -49,6 +49,7 @@
 ## 资产
 
 - `src/nonebot_plugin_parser/renders/resources/SourceHanSansSC-Subset.otf`：默认渲染字体。Adobe [Source Han Sans SC](https://github.com/adobe-fonts/source-han-sans)（思源黑体）Regular 的子集，按 SIL Open Font License 1.1 分发，许可见同目录 `OFL.txt`；子集化属修改版，字体内嵌的菜单名已改为 Parsans SC 以避开保留字体名称。（此前使用、无许可说明的汉仪字体已移除。）
+- `src/nonebot_plugin_parser/renders/resources/NotoColorEmoji-COLRv1.ttf`：内置 emoji 字体。Google [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) 的 COLRv1 矢量版（上游 `2D/fonts/Noto-COLRv1.ttf`，取自 tag `v2026-09-24-unicode18_0`，Version 2.057），原样分发未作修改（SHA-256 `b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c`），按 SIL Open Font License 1.1 分发，许可见同目录 `OFL-NotoColorEmoji.txt`。
 - `src/nonebot_plugin_parser/renders/resources/` 下的 `*.png`（平台图标、头像占位图、播放按钮）：仓库内未注明来源与许可。
 - `audio_sources/`：抖音平台内容的媒体样本（`MANIFEST.md` 内注明来源视频与作者），仅作测试固定样本，不随 wheel 分发；许可未在仓库内声明。
 

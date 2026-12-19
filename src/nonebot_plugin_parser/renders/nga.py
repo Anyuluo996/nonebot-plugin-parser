@@ -40,9 +40,11 @@ class Renderer(ImageRenderer):
         # 仅等图片资源(img_only), 不等视频 — 视频由 render_contents 独立发送。
         await result.ensure_downloads_complete(img_only=True)
 
-        from .resources import DEFAULT_AVATAR_PATH
+        from . import resources
 
-        default_avatar = DEFAULT_AVATAR_PATH.as_uri()
+        default_avatar = resources.DEFAULT_AVATAR_PATH.as_uri()
+        # 系统字体优先: 这三个帖子流模板沿用系统指定的中文字体, 缺失时才落到内置字体
+        fonts = resources.font_styles(system_fonts_first=True)
 
         if _BACKEND == "htmlrender":
             # htmlrender: 关键字参数，支持 pages（viewport 宽度影响渲染）
@@ -52,6 +54,7 @@ class Renderer(ImageRenderer):
                 templates={
                     "result": result,
                     "default_avatar": default_avatar,
+                    **fonts,
                 },
                 pages={"viewport": {"width": 720, "height": 100}},  # type: ignore[call-arg]
             )
@@ -63,6 +66,7 @@ class Renderer(ImageRenderer):
                 templates={
                     "result": result,
                     "default_avatar": default_avatar,
+                    **fonts,
                 },
             )
 

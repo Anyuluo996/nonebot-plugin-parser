@@ -9,7 +9,7 @@ require("nonebot_plugin_htmlrender")
 from nonebot_plugin_htmlrender import template_to_pic
 
 from . import resources
-from .base import ParseResult, ImageRenderer, pconfig
+from .base import ParseResult, ImageRenderer
 from ..helper import UniHelper, UniMessage
 from ..parsers import ImageContent, VideoContent
 from ..browser_retry import with_browser_retry
@@ -49,8 +49,6 @@ class HtmlRenderer(ImageRenderer):
 
         logo = resources.RESOURCES_DIR / f"{result.platform.name}.png"
         logo = logo.as_uri() if logo.exists() else None
-        font = pconfig.custom_font or resources.DEFAULT_FONT_PATH
-        font = font.as_uri() if font.exists() else None
         play_button = resources.DEFAULT_VIDEO_BUTTON_PATH.as_uri()
 
         # 包裹 with_browser_retry：浏览器子进程崩溃导致 transport 关闭时，
@@ -62,8 +60,8 @@ class HtmlRenderer(ImageRenderer):
                 templates={
                     "result": result,
                     "logo": logo,
-                    "font": font,
                     "play_button": play_button,
+                    **resources.font_styles(),
                 },
                 pages={"viewport": {"width": 800, "height": 100}},
             )

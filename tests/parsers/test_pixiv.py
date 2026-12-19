@@ -190,7 +190,6 @@ async def test_pixiv_html_render(tmp_path):
             pytest.skip("chromium binary not installed (run: playwright install chromium)")
 
     from nonebot_plugin_parser.renders import resources
-    from nonebot_plugin_parser.renders.base import pconfig
 
     parser = PixivParser()
 
@@ -203,8 +202,6 @@ async def test_pixiv_html_render(tmp_path):
 
     logo = resources.RESOURCES_DIR / f"{result.platform.name}.png"
     logo_path = logo.as_uri() if logo.exists() else None
-    font = pconfig.custom_font or resources.DEFAULT_FONT_PATH
-    font_path = font.as_uri() if font.exists() else None
     play_button = resources.DEFAULT_VIDEO_BUTTON_PATH.as_uri()
 
     templates_dir = Path(__file__).parent.parent.parent / "src" / "nonebot_plugin_parser" / "renders" / "templates"
@@ -215,8 +212,8 @@ async def test_pixiv_html_render(tmp_path):
         templates={
             "result": result,
             "logo": logo_path,
-            "font": font_path,
             "play_button": play_button,
+            **resources.font_styles(),
         },
         pages={"viewport": {"width": 800, "height": 100}},
     )

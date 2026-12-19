@@ -516,6 +516,8 @@ parser_parse_coalesce=True
 
 按 OFL 对保留字体名称（RFN: `Source`）的要求，子集（修改版）的字体名改为 `Parsans SC`，原始出处记录在字体的 description / version 字段与 `OFL.txt` 中。可用 `parser_custom_font` 配置任意自定义字体覆盖默认值。
 
+emoji 字形同样随插件分发：Google [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) 的 COLRv1 矢量版（[SIL OFL 1.1](src/nonebot_plugin_parser/renders/resources/OFL-NotoColorEmoji.txt)，约 5.0MB），在模板字体链里排在文本字体之后。昵称、标题、正文里的 emoji 因此不再取决于部署环境的系统字体：容器里常见 emoji 被画成线框（带单色字形的字体排在彩色 emoji 字体之前）或方框（系统 emoji 字体版本旧，没有较新的 emoji）。`☀`、`♥` 这类文本 / emoji 两用码位，排在前面的文本字体有对应字形时按文本字形显示。
+
 复现子集（`unicodes.txt` 为目标码位列表：原内置字体 cmap ∪ Latin ∪ 中文标点 ∪ 常用符号，与源字体 cmap 取交集）：
 
 ```bash

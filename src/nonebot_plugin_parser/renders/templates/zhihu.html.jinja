@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>知乎问题</title>
     <style>
+      {{ font_faces | safe }}
+
       :root {
         --primary: #1772f6;
         --bg: #f6f6f6;
@@ -23,7 +25,7 @@
       * { box-sizing: border-box; margin: 0; padding: 0; }
 
       body {
-        font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        font-family: {{ font_family | safe }};
         width: 720px;
         padding: 20px;
         background: var(--bg);

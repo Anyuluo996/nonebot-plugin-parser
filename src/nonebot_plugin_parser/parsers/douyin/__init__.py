@@ -1,7 +1,10 @@
 import re
+import json
+import math
 import time
 import secrets
 from typing import ClassVar
+from dataclasses import dataclass
 
 from nonebot import logger
 
@@ -22,15 +25,44 @@ from ...exception import TipException
 _DETAIL_URL = "https://www.douyin.com/aweme/v1/web/aweme/detail/"
 
 # 直播间信息接口 (webcast reflow)。匿名直连可用, 无需签名/cookie/ttwid
-# (2026-11-06 线上 容器同栈实测 200)。room_id 即 reflow 分享链重定向落点
-# https://webcast.amemv.com/douyin/webcast/reflow/<room_id> 路径中的数字。
-# 仅取房间信息与封面, 不取直播流。
+# (2026-11-06 / 2026-12-19 线上容器网络栈实测)。只认**真实 room_id** (19 位,
+# 即 reflow 分享链落点路径里的数字); 网页端短号 web_rid (live.douyin.com/<数字>)
+# 传进来一律 10011 Request params error, 补 a_bogus / cookie / sec_user_id 也
+# 不认 (2026-12-19 实测)。仅取房间信息与封面, 不取直播流。
 _LIVE_INFO_URL = "https://webcast.amemv.com/webcast/room/reflow/info/"
 _LIVE_INFO_PARAMS: dict[str, str] = {
     "type_id": "0",
     "live_id": "1",
     "app_id": "1128",
 }
+
+# 网页端直播间页面: web_rid → 真实 room_id 的唯一免签名来源 (web/enter 接口
+# 须签名 + 有效 msToken, 匿名空 body)。房间数据不在 RENDER_DATA, 而在流式分片
+# self.__pace_f.push([1, "<行文本>"]) 里: 参数是 JSON 数组字面量, 1 类分片文本
+# 按序拼回一条流, 其中内嵌 JSON 的 roomInfo 即房间信息 (roomId = 真实 room_id,
+# room = 房间主体, anchor = 主播)。匿名直连 200 (2026-12-19 容器实测)。
+# 房间页不认真实 room_id (同样渲染占位), 只能用于 web_rid。
+_LIVE_PAGE_URL = "https://live.douyin.com/"
+# 只定位到数组左括号, 之后交给 JSON 解码器做括号配平 —— 不依赖调用后的收尾写法
+_LIVE_PUSH_RE = re.compile(r"self\.__pace_f\.push\s*\(\s*(\[)")
+# 只认 roomInfo 对象本身, 不要求它是 roomStore 的第一个键 (键序变了照样能取)
+_LIVE_ROOMINFO_RE = re.compile(r'"roomInfo"\s*:\s*(\{)')
+# 单页解码失败累计上限: 构造 JSON 解码错误要扫到出错位置, 海量坏分片是二次方开销
+# 且同步阻塞事件循环, 超限即放弃 (按可重试失败处理)
+_LIVE_MAX_DECODE_FAILURES = 50
+
+# 已下播终态的 status 枚举 (直播中为 2)。刚下播的房间 status 可能仍是 2 而
+# finish_time 已固定在结束时刻 (2026-11-06 实测); 但直播中的房间 finish_time
+# 并非 0 —— 它跟随服务端时间滚动 (2026-12-19 实测 ≈ now-20s)。故先看 status,
+# 再用 finish_time 距当前是否久远区分「直播中」与「刚下播」。
+_LIVE_STATUS_ENDED = "4"
+_LIVE_FINISH_STALE_SECONDS = 600
+
+# reflow/info 的业务码: 10011 = Request params error, 即传入的不是它认的有效房间 ID
+# (不存在的房间号 / 短号 web_rid / 缺参)。其余非 0 码不能当「不存在」—— 10033
+# forbidden 的提示是 "Server upgrading. Please try again.", 2026-12-19 见于个别
+# 已下播房间 (与出口 IP 无关, 同日新建的在播房间照常返回), 语义是拒绝访问而非无效 ID。
+_LIVE_STATUS_INVALID_ID = "10011"
 
 # 签名形态用的新版 UA，避免 COMMON_HEADER 里 2016 年的 Chrome/55 UBrowser
 # 直接被抖音风控识别为异常客户端。仅作用于签名请求，不改全局 COMMON_HEADER
@@ -111,6 +143,91 @@ async def _request_story_service(service: str, params: dict[str, str]) -> dict |
     return data if isinstance(data, dict) else None
 
 
+def _extract_live_roominfo(html: str, web_rid: str | None = None) -> dict | None:
+    """从 ``live.douyin.com/<web_rid>`` 页面 HTML 提取内嵌的 ``roomInfo``。
+
+    数据不在 RENDER_DATA, 而在流式分片 ``self.__pace_f.push([1, "<行文本>"])``:
+    参数是 JSON 数组字面量, 1 类分片的文本按序拼回一条流 (一行可能被拆到多个分片),
+    流里内嵌 JSON。布局默认态的 roomInfo 是空对象/占位, 真正的房间数据在靠后的
+    路由分片: 优先取带 ``room`` 主体的, 都没有再取首个非空的 (占位)。给了
+    ``web_rid`` 时跳过内嵌的其它房间 (带不同 web_rid 的不是本次请求的房间)。
+    拿不到 (风控验证页 / 结构变更 / 坏分片超限) 返回 None。
+    """
+    decoder = json.JSONDecoder()
+    rows: list[str] = []
+    failures = 0
+    pos = 0
+    while push := _LIVE_PUSH_RE.search(html, pos):
+        try:
+            chunk, pos = decoder.raw_decode(html, push.end(1) - 1)
+        except (ValueError, RecursionError):
+            # 不是合法 JSON 数组 (JS 专有转义 / 嵌套过深): 跳过这个分片
+            pos = push.end(1)
+            failures += 1
+            if failures >= _LIVE_MAX_DECODE_FAILURES:
+                return None
+            continue
+        if isinstance(chunk, list) and len(chunk) > 1 and chunk[0] == 1 and isinstance(chunk[1], str):
+            rows.append(chunk[1])
+
+    fallback: dict | None = None
+    text = "".join(rows)
+    failures = 0
+    pos = 0
+    while anchor := _LIVE_ROOMINFO_RE.search(text, pos):
+        # 捕获组 1 是 roomInfo 的左花括号, 从它起点做括号配平解码 (串内引号/花括号不误伤)
+        try:
+            room_info, pos = decoder.raw_decode(text, anchor.end(1) - 1)
+        except (ValueError, RecursionError):
+            pos = anchor.end()
+            failures += 1
+            if failures >= _LIVE_MAX_DECODE_FAILURES:
+                break
+            continue
+        if room_info:
+            if web_rid and room_info.get("web_rid") and str(room_info["web_rid"]) != web_rid:
+                continue
+            room = room_info.get("room")
+            if isinstance(room, dict) and room:
+                return room_info
+            fallback = fallback or room_info
+    return fallback
+
+
+def _is_room_living(room: dict, now: float) -> bool:
+    """直播间是否在播。``now`` 为参考当前时间 (秒), 有服务端时间时优先传服务端时间。"""
+    if str(room.get("status")) == _LIVE_STATUS_ENDED:
+        return False
+    raw = room.get("finish_time")
+    try:
+        finish_time = 0.0 if raw is None or isinstance(raw, bool) else float(raw)
+    except (TypeError, ValueError, OverflowError):  # OverflowError: 超出 float 范围的巨型整数
+        finish_time = 0.0
+    # 直播中 finish_time 为 0 或紧跟当前时间; 已固定且久远的即刚下播 (status 尚未翻到终态)。
+    # 0 / 负数 / NaN / 非数值都视为「没有结束时间」
+    if not (math.isfinite(finish_time) and finish_time > 0):
+        return True
+    return now - finish_time <= _LIVE_FINISH_STALE_SECONDS
+
+
+@dataclass(slots=True)
+class _LiveQuery:
+    """reflow/info 一次查询的三态结果: 拿到房间 / 接口明确拒绝 / 没问出结果。"""
+
+    room: dict | None = None
+    """接口下发的 ``data.room``; 未下发为 None"""
+    server_now: float = 0.0
+    """接口 ``extra.now`` (秒); 无为 0"""
+    rejected: bool = False
+    """接口判定该 id 无效 (业务码 _LIVE_STATUS_INVALID_ID): 不是它认的有效房间 ID"""
+
+
+def _url_list(block: object) -> list:
+    """取 ``{"url_list": [...]}`` 块里的 URL 列表; 结构不符给空列表 (外部 JSON 不保证形态)。"""
+    urls = block.get("url_list") if isinstance(block, dict) else None
+    return urls if isinstance(urls, list) else []
+
+
 class DouyinParser(BaseParser):
     platform: ClassVar[Platform] = Platform(name=PlatformEnum.DOUYIN, display_name="抖音")
 
@@ -145,50 +262,43 @@ class DouyinParser(BaseParser):
         return await self.parse_slides(searched.group("vid"))
 
     # https://webcast.amemv.com/douyin/webcast/reflow/7704962143841422080?u_code=...
-    #   (v.douyin.com 直播分享短链重定向落点, 2026-11-06 生产日志确认)
-    # https://live.douyin.com/745964462470 (网页端直播间, 仅数字房间号;
-    #   抖音号形态 live.douyin.com/<非数字> 需另解析主播主页, 暂不支持)
+    #   (v.douyin.com 直播分享短链重定向落点, 2026-11-06 生产日志确认; 路径数字 = 真实 room_id)
+    # https://live.douyin.com/745964462470 (网页端直播间; 数字 = 网页端短号 web_rid,
+    #   接口不认, 经房间页换出真实 room_id。抖音号形态 live.douyin.com/<非数字> 暂不支持)
     @handle("webcast.amemv", r"webcast\.amemv\.com/douyin/webcast/reflow/(?P<rid>\d+)")
     @handle("live.douyin", r"live\.douyin\.com/(?P<rid>\d+)")
     async def _parse_live(self, searched: re.Match[str]):
-        return await self.parse_live(searched.group("rid"), url=f"https://{searched.group(0)}")
+        url = f"https://{searched.group(0)}"
+        return await self.parse_live(
+            searched.group("rid"), url=url, web_rid=searched.group(0).startswith("live.douyin.com/")
+        )
 
-    async def parse_live(self, room_id: str, url: str | None = None) -> ParseResult:
-        """解析直播间: 封面 + 标题 + 主播卡片, 不取直播流。
+    async def parse_live(self, room_id: str, url: str | None = None, *, web_rid: bool = False) -> ParseResult:
+        """解析直播间: 标题 + 主播 + 封面 (无封面时省略) 卡片, 不取直播流。
 
-        判活不可用 stream_url (下播房间也返回分辨率表), 用 finish_time:
-        直播中为 0/缺失, 下播后填流结束时间戳。
+        ``web_rid`` 为 True 表示 ``room_id`` 是 ``live.douyin.com/<数字>`` 路径里的
+        网页端短号 (须先经房间页换成真实 room_id), 否则是 reflow 路径里的真实 room_id。
+        判活见 ``_is_room_living``: 不能只看 finish_time (直播中它也非 0), 也不能看
+        stream_url (下播房间仍返回带冷存储地址的分辨率表)。
         """
-        params = {**_LIVE_INFO_PARAMS, "room_id": room_id}
-        resp = await self.request(_LIVE_INFO_URL, params=params, headers=self.ios_headers)
-        try:
-            payload = resp.json()
-        except ValueError as e:
-            raise ParseException(f"直播间接口响应非 JSON ({e!r})") from e
+        room, server_now = await self._fetch_live_room(room_id, web_rid=web_rid)
 
-        room = ((payload or {}).get("data") or {}).get("room") if isinstance(payload, dict) else None
-        if not isinstance(room, dict):
-            if isinstance(payload, dict) and payload.get("status_code"):
-                # 服务端业务码非 0 (房间不存在/已解散等): 确定性拒绝,
-                # TipException 不进即时重试/L2 队列, 直接给用户提示
-                raise TipException("直播间不存在或已失效")
-            # 其余形态 (空 body 风控/结构变化) 按可重试失败处理
-            raise ParseException("直播间接口未返回房间数据")
-
-        owner = room.get("owner") or {}
-        cover_urls = (room.get("cover") or {}).get("url_list") or []
-        if not cover_urls:
-            raise ParseException("直播间未返回封面")
+        owner = room.get("owner")
+        owner = owner if isinstance(owner, dict) else {}
+        cover_urls = _url_list(room.get("cover"))
 
         title = room.get("title") or "抖音直播间"
-        living = not room.get("finish_time")
-        user_count = room.get("user_count") or 0
+        living = _is_room_living(room, server_now or time.time())
+        # 观看数: 接口给整数 user_count, 页面只有字符串 user_count_str ("1000+" / "0")
+        viewers: object = room.get("user_count")
+        if not viewers:
+            viewers = str(room.get("user_count_str") or "").strip()
         if living:
-            text = f"直播中 · {user_count} 人观看" if user_count else "直播中"
+            text = "直播中" if viewers in (0, "", "0") else f"直播中 · {viewers} 人观看"
         else:
             text = "已下播"
 
-        avatar_urls = ((owner.get("avatar_thumb") or {}).get("url_list")) or []
+        avatar_urls = _url_list(owner.get("avatar_thumb"))
         return self.result(
             title=title,
             text=text,
@@ -197,9 +307,125 @@ class DouyinParser(BaseParser):
                 owner.get("nickname") or "抖音主播",
                 avatar_urls[0] if avatar_urls else None,
             ),
-            contents=[self.create_image_content(cover_urls[0])],
+            # 封面仅接口与在播房间页下发: 页面兜底的已下播房间没有封面, 出无封面卡片
+            # (标题 + 主播 + 状态) 而不是按失败重试
+            contents=[self.create_image_content(cover_urls[0])] if cover_urls else [],
             extra={"content_type": "直播"},
         )
+
+    async def _query_live_room(self, room_id: str, reasons: list[str]) -> _LiveQuery:
+        """reflow/info 查房间信息, 结果见 ``_LiveQuery``; 没拿到房间的原因追加到 ``reasons``。"""
+        import httpx
+
+        try:
+            resp = await self.request(
+                _LIVE_INFO_URL, params={**_LIVE_INFO_PARAMS, "room_id": room_id}, headers=self.ios_headers
+            )
+            payload = resp.json()
+        except (ValueError, RecursionError) as e:
+            reasons.append(f"接口响应非 JSON ({e!r})")
+            return _LiveQuery()
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
+            reasons.append(f"接口请求失败 ({e!r})")
+            return _LiveQuery()
+        if not isinstance(payload, dict):
+            reasons.append(f"接口响应结构异常 ({type(payload).__name__})")
+            return _LiveQuery()
+        data = payload.get("data")
+        data = data if isinstance(data, dict) else {}
+        room = data.get("room")
+        if isinstance(room, dict) and room:
+            # 房间主体在手就以数据为准, 不再看业务码 (旧实现只在缺房间时才看)
+            extra = payload.get("extra")
+            now_ms = extra.get("now", 0) if isinstance(extra, dict) else 0
+            server_now = float(now_ms) if type(now_ms) in (int, float) and abs(now_ms) < 1e15 else 0.0
+            # 实测为毫秒 (13 位); 若是秒 (10 位) 就不再除, 单位猜错会把一切判成在播
+            return _LiveQuery(room=room, server_now=server_now / 1000 if server_now > 1e11 else server_now)
+        rejected = str(payload.get("status_code")) == _LIVE_STATUS_INVALID_ID
+        message = str(data.get("message") or "").strip()
+        reasons.append(f"接口未返回房间数据 (status_code={payload.get('status_code')} {message})".rstrip())
+        return _LiveQuery(rejected=rejected)
+
+    async def _fetch_live_roominfo_from_page(self, web_rid: str, reasons: list[str]) -> dict | None:
+        """抓网页端房间页, 提取内嵌的 ``roomStore.roomInfo``; 拿不到返回 None 并记原因。"""
+        import httpx
+
+        try:
+            resp = await self.request(
+                f"{_LIVE_PAGE_URL}{web_rid}",
+                headers={**self.headers, "User-Agent": _PC_WEB_UA, "Referer": _LIVE_PAGE_URL},
+                follow_redirects=True,
+            )
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
+            reasons.append(f"房间页请求失败 ({e!r})")
+            return None
+        room_info = _extract_live_roominfo(resp.text, web_rid)
+        if room_info is None:
+            # 带上落点: 跟随重定向后落到风控验证页与页面结构变更在失败记录里要能区分
+            reasons.append(f"房间页无内嵌房间数据 (status={resp.status_code} url={resp.url} len={len(resp.text)})")
+        return room_info
+
+    async def _fetch_live_room(self, room_id: str, *, web_rid: bool = False) -> tuple[dict, float]:
+        """取直播间数据 (``data.room`` 形态) 与参考当前时间戳 (秒, 无服务端时间为 0)。
+
+        按入口形态选来源 —— 两种形态路径数字的含义不同 (2026-12-19 实测), 不能混用:
+
+        - reflow 路径 (真实 room_id): 接口直查即得。不去抓房间页: 页面不认真实
+          room_id, 一律渲染「未知房间」占位, 接口瞬时故障 (超时/空响应) 若落到这里
+          就会被占位页误判成「直播间不存在」, 既不重试也不进 L2 队列。
+        - ``live.douyin.com/<数字>`` (网页端短号 web_rid): 接口一律回 10011 (有效与
+          无效短号同码, 在这里不构成任何判定), 只能抓房间页 —— 内嵌数据给出真实
+          room_id, 再回查接口取完整数据 (已下播房间的封面、整数观看数仅接口下发),
+          回查失败 (如该房间被接口以 10033 拒绝) 则直接用页面数据。页面没认这个
+          短号 (占位) 或没给出数据时, 兜底再问一次接口 (页面给了 roomId 就用它,
+          否则拿路径数字当真实 room_id)。
+
+        「直播间不存在」(TipException, 不重试) 只在来源给出确定性判定时抛出: 接口
+        判定 id 无效 (业务码 10011, reflow 形态), 或房间页明确渲染占位 (无 room
+        主体、roomId 为空且 web_rid 原样回显) 且接口同样判定无效 (web_rid 形态)。
+        其余失败 (接口其他业务码如 10033 forbidden / 超时 / 风控验证页 / 结构变更)
+        都是 ParseException (可重试)。
+        """
+        reasons: list[str] = []
+        if not web_rid:
+            query = await self._query_live_room(room_id, reasons)
+            if query.room is not None:
+                return query.room, query.server_now
+            if query.rejected:
+                raise TipException("直播间不存在或已失效")
+            raise ParseException(f"直播间接口未返回房间数据: {'; '.join(reasons)}")
+
+        room_info = await self._fetch_live_roominfo_from_page(room_id, reasons)
+        # 空的 room 主体不算数据 (与接口侧「非空才算」一致), 否则会出一张「抖音直播间/直播中」的空卡片
+        if room_info is not None and isinstance((room := room_info.get("room")), dict) and room:
+            real_id = str(room_info.get("roomId") or room.get("id_str") or "")
+            if real_id and real_id != room_id:
+                query = await self._query_live_room(real_id, reasons)
+                if query.room is not None:
+                    return query.room, query.server_now
+                logger.info(f"douyin live room {room_id}: 回查真实 room_id 失败, 使用页面数据: {'; '.join(reasons)}")
+            # 页面 room 不一定带 owner (已下播房间没有; 主播信息在同级 anchor), 观看数只有
+            # user_count_str; 页面数据没有 finish_time, 判活只看 status, 参考时间给 0 即可
+            anchor = room_info.get("anchor")
+            if not isinstance(room.get("owner"), dict):
+                room = {**room, "owner": anchor if isinstance(anchor, dict) else {}}
+            return room, 0.0
+
+        # 页面明确渲染了「未知房间」占位: 无 room 主体、roomId 为空, 且 web_rid 原样回显
+        # (非空的布局默认态不算 —— 它不是对这个短号的判定)
+        placeholder = (
+            room_info is not None and not room_info.get("roomId") and str(room_info.get("web_rid") or "") == room_id
+        )
+        # 兜底再问一次接口: 页面有 roomId 却缺 room 主体就问它, 否则拿路径数字当真实 room_id
+        query = await self._query_live_room(str((room_info or {}).get("roomId") or room_id), reasons)
+        if query.room is not None:
+            return query.room, query.server_now
+        if query.rejected and placeholder:
+            logger.info(f"douyin live room {room_id}: 房间页渲染未知房间占位, 接口亦判定无效: {'; '.join(reasons)}")
+            raise TipException("直播间不存在或已失效")
+        if room_info is not None and not placeholder:
+            reasons.append(f"房间页数据缺 room 主体 (roomId={room_info.get('roomId')!r})")
+        raise ParseException(f"直播间未返回房间数据: {'; '.join(reasons)}")
 
     async def _request_detail(self, video_id: str, forms: tuple[str, ...] | None = None):
         """依次以五种形态请求 detail 接口: open-api -> app-api -> 签名 -> websign -> Bytespider。

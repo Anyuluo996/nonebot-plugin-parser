@@ -338,12 +338,15 @@ class Config(BaseModel):
     为空时进入 local-only 模式（用本机持久化 nonce 派生，只认本机条目）；
     共享部署的所有主机必须一致，且**独立于 parser_api_token**（该 token 已发给 API
     调用方，不得再掌握条目签名能力）。轮换会使全部旧条目失效（自然过期）。"""
-    parser_rcache_skip_keywords: list[str] = Field(default_factory=lambda: ["live.bili", "live.douyin"])
+    parser_rcache_skip_keywords: list[str] = Field(
+        default_factory=lambda: ["live.bili", "live.douyin", "webcast.amemv"]
+    )
     """不参与结果缓存的 handler keyword（精确匹配）。直播等短时效内容不复用。
 
     进程内结果缓存与跨机结果缓存共用本列表（统一判定入口见 ``skip_result_cache``）。
     按**最终执行的** handler keyword 判定：B 站直播分享常是 ``b23.tv/<房间号>``，
-    入口 keyword 是 ``b23.tv`` 而非 ``live.bili``。"""
+    入口 keyword 是 ``b23.tv`` 而非 ``live.bili``；抖音直播分享短链
+    ``v.douyin.com`` 的落点是 ``webcast.amemv.com/.../reflow/<room_id>``。"""
 
     @field_validator("parser_rcache_peer_map", mode="before")
     @classmethod

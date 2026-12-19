@@ -499,8 +499,8 @@ parser_rcache_shared_secret=""
 parser_rcache_peer_map={}
 # 缓存条目 TTL（秒），生效值不超过 parser_api_task_ttl - 600
 parser_rcache_ttl=86400
-# 不参与缓存的 handler keyword（精确匹配，默认直播类短时效内容）
-parser_rcache_skip_keywords=["live.bili", "live.douyin"]
+# 不参与缓存的 handler keyword（精确匹配，默认直播类短时效内容；webcast.amemv 是抖音直播分享短链的落点）
+parser_rcache_skip_keywords=["live.bili", "live.douyin", "webcast.amemv"]
 
 # [可选] 同链接并发请求合并（默认开）：同一 (链接, 会话画像) 已有请求在解析时，
 # 后到者等待其完成后按缓存命中处理，不再各自回源请求上游。置 false 恢复并行解析

@@ -268,6 +268,9 @@ def test_skip_result_cache_is_shared_by_both_caches():
 
     assert "live.bili" in pconfig.parser_rcache_skip_keywords
     assert pconfig.skip_result_cache("live.bili") is True
+    # 抖音直播两种入口都是短时效: live.douyin.com/<web_rid> 与分享短链落点 webcast.amemv
+    assert pconfig.skip_result_cache("live.douyin") is True
+    assert pconfig.skip_result_cache("webcast.amemv") is True
     assert pconfig.skip_result_cache("b23.tv") is False
     assert pconfig.skip_result_cache("b23.tv/") is False, "精确匹配，不做子串误伤"
 

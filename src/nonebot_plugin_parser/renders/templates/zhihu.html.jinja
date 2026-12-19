@@ -297,16 +297,13 @@
       </div>
 
       {% set content = answer.content %}
-      {% set has_text = false %}
-      {% for item in content %}
-      {% if item is string %}{% set has_text = true %}{% endif %}
-      {% endfor %}
+      {# 文本段落先筛出来: Jinja 里循环内的赋值出不了循环, 在循环里置标志位外面读不到,
+         回答正文因此一直被画成「仅图片或无文字内容」 #}
+      {% set texts = content | select("string") | list %}
 
-      {% if has_text %}
+      {% if texts %}
       <div class="answer-body">
-        {% for item in content %}
-        {% if item is string %}<p>{{ item }}</p>
-        {% endif %}
+        {% for item in texts %}<p>{{ item }}</p>
         {% endfor %}
       </div>
       {% else %}

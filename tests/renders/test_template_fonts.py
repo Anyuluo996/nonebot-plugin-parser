@@ -1,10 +1,12 @@
-"""模板字体链的回归 (只渲染 Jinja / 打桩 template_to_pic, 不起浏览器)。
+"""模板字体链与知乎回答正文的回归 (只渲染 Jinja / 打桩 template_to_pic, 不起浏览器)。
 
 字体链由 ``resources.font_styles()`` 统一生成, 模板与渲染器只负责原样传递; 这里钉住
-两件事: 四张模板的 ``font-family`` 顺序 (emoji 字体必须排在文本字体之后 —— 它也认领
+三件事: 四张模板的 ``font-family`` 顺序 (emoji 字体必须排在文本字体之后 —— 它也认领
 © ® ™ 与一批文本 / emoji 两用码位, 排在前面会抢了这些字符的文本字形)、三个帖子流
-渲染器确实按「系统字体优先」取字体链。
+渲染器确实按「系统字体优先」取字体链、知乎回答正文能画出来。
 """
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -131,3 +133,35 @@ async def test_thread_renderers_pass_system_first_font_chain(module_name, monkey
     assert capture.templates["font_faces"] == expected["font_faces"]
     # 钉住「系统字体优先」而不是默认顺序: 默认顺序是内置文本字体打头
     assert capture.templates["font_family"].split(",")[0].strip() == '"Noto Sans SC"'
+
+
+def _zhihu_html(parser, answers: list[dict]) -> str:
+    from nonebot_plugin_parser.renders import resources
+
+    return _render(
+        "zhihu.html.jinja",
+        result=_result(parser, answers=answers),
+        default_avatar="file:///avatar.png",
+        **resources.font_styles(system_fonts_first=True),
+    )
+
+
+def test_zhihu_template_renders_answer_text():
+    """回归: 回答正文曾被画成「仅图片或无文字内容」—— Jinja 循环里置的标志位出不了循环作用域。"""
+    from nonebot_plugin_parser.parsers import DouyinParser
+
+    parser = DouyinParser()
+    image = SimpleNamespace(path_uri="file:///a.png")
+    answer = {"name": "答主🫠", "headline": "", "avatar": None, "voteup": 12, "content": ["第一段正文", image]}
+    html = _zhihu_html(parser, [answer])
+
+    assert "答主🫠" in html, "回答作者名原样输出"
+    assert "<p>第一段正文</p>" in html
+    assert "仅图片或无文字内容" not in html
+    # 图文混排: 图片仍从原始 content 取
+    assert '<img src="file:///a.png" alt="image" />' in html
+
+    # 只有图片的回答显示占位, 图片照常输出
+    html = _zhihu_html(parser, [{**answer, "content": [image]}])
+    assert "仅图片或无文字内容" in html
+    assert '<img src="file:///a.png" alt="image" />' in html

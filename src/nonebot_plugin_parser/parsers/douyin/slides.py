@@ -481,6 +481,34 @@ def extract_filter_reason(raw: bytes) -> str:
     return ""
 
 
+def extract_filter_detail_msg(raw: bytes) -> str:
+    """提取 detail API 响应的服务端中文提示 ``filter_detail.detail_msg`` (无则空串)。
+
+    服务端对过滤/受限作品自带的用户向文案 (如 status_friend_see 的
+    「因作品权限设置，暂时无法查看，去看看其他作品吧」), 透传给用户比
+    内部 reason 码更易懂; 未知 reason 兜底用。
+    """
+    try:
+        data = json.loads(raw)
+        detail = data.get("filter_detail")
+        if isinstance(detail, dict):
+            msg = detail.get("detail_msg")
+            return msg if isinstance(msg, str) else ""
+    except Exception:
+        pass
+    return ""
+
+
+# 作品权限类过滤的固定文案: reason 码 → 用户提示。这类过滤 (好友可见/
+# 私密作品) 是服务端权限判定, 游客态全渠道无解——2026-12-24 实测
+# status_friend_see (7722467273815151720) open-api 与 App 端点同样
+# aweme_detail: null, 与 story_25_filter 同类, 只能给准确提示。
+PERMISSION_FILTER_TIPS = {
+    "status_friend_see": "该作品设置了观看权限（仅好友可见），无法解析",
+    "status_self_see": "该作品设置为仅自己可见，无法解析",
+}
+
+
 # 顶层结构(兼容旧的 slidesinfo v2 API): {"aweme_details": [...]}
 class SlidesInfo(Struct):
     aweme_details: list[SlidesData] = field(default_factory=list)

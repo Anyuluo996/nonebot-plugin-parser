@@ -655,6 +655,15 @@ class DouyinParser(BaseParser):
                     if (story_result := await self._parse_story_via_service(video_id)) is not None:
                         return story_result
                     raise TipException("该内容是抖音「故事」，仅在抖音 App 内可见，无法解析")
+                # 权限类过滤 (好友可见/私密) 是服务端权限判定, 全渠道无解, 给
+                # 固定文案; 未收录的 reason 落服务端自带 detail_msg, 再退回
+                # 通用 reason 提示 (2026-12-24 status_friend_see 实测)。
+                # detail_msg 兜底仅在 filter_reason 存在时可达: 无 reason 的
+                # 未知响应形态落 ParseException 走重试, 比直接提示更稳
+                if tip := slides.PERMISSION_FILTER_TIPS.get(reason):
+                    raise TipException(tip)
+                if msg := slides.extract_filter_detail_msg(response.content):
+                    raise TipException(f"抖音提示：{msg}，无法解析该作品")
                 raise TipException(f"抖音未向网页端开放该内容（{reason}），无法解析")
             raise ParseException(f"can't find aweme_detail in PC detail API: {video_id}")
 

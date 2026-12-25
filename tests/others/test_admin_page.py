@@ -416,6 +416,97 @@ async def test_apply_saved_overrides_filters_and_applies(tmp_path, monkeypatch):
     assert pconfig.parser_max_size == 77
 
 
+async def test_config_string_prefix_roundtrip(client, tmp_path, monkeypatch):
+    """解析前缀：字符串键往返 + 「恢复默认」回落。"""
+    import json as _json
+
+    from nonebot_plugin_parser.config import pconfig
+
+    monkeypatch.setattr(pconfig, "parser_force_prefix", "")  # pin + 自动还原
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_force_prefix": "jx"})
+    assert r.status_code == 200
+    assert pconfig.parse_prefix == "jx"
+    saved = _json.loads((tmp_path / "runtime_overrides.json").read_text(encoding="utf-8"))
+    assert saved["parser_force_prefix"] == "jx"
+
+    # meta 里的展示值与覆盖标记
+    meta = (await client.get("/parser/admin/api/meta", headers=AUTH)).json()
+    entry = meta["config"]["parser_force_prefix"]
+    assert entry["type"] == "string"
+    assert entry["value"] == "jx"
+    assert entry["overridden"] is True
+
+    r = await client.request("DELETE", "/parser/admin/api/config", headers=AUTH, json={"keys": ["parser_force_prefix"]})
+    assert r.status_code == 200
+    assert pconfig.parse_prefix == ""
+
+
+async def test_config_enum_and_list_roundtrip(client, tmp_path, monkeypatch):
+    """B站画质(枚举)/编码(枚举列表, 兼容短名)/缓存跳过列表：名称落盘、成员入内存。"""
+    import json as _json
+
+    from bilibili_api.video import VideoCodecs, VideoQuality
+
+    from nonebot_plugin_parser.config import pconfig
+
+    monkeypatch.setattr(pconfig, "parser_bili_video_quality", VideoQuality._1080P)
+    monkeypatch.setattr(pconfig, "parser_bili_video_codes", [VideoCodecs.AVC, VideoCodecs.AV1, VideoCodecs.HEV])
+    monkeypatch.setattr(pconfig, "parser_rcache_skip_keywords", ["live.bili"])
+
+    # 枚举选项已导出、当前值为成员名形态
+    meta = (await client.get("/parser/admin/api/meta", headers=AUTH)).json()
+    q = meta["config"]["parser_bili_video_quality"]
+    assert q["type"] == "enum"
+    assert q["options"]
+    assert q["value"] == VideoQuality._1080P.name
+
+    # 枚举：按成员名写入
+    r = await client.put(
+        "/parser/admin/api/config", headers=AUTH, json={"parser_bili_video_quality": VideoQuality._720P.name}
+    )
+    assert r.status_code == 200
+    assert pconfig.parser_bili_video_quality is VideoQuality._720P
+
+    # 列表(枚举成员)：短名兼容口径与 config.py 一致（av01 → AV1）
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_bili_video_codes": ["avc", "av01"]})
+    assert r.status_code == 200
+    assert pconfig.parser_bili_video_codes == [VideoCodecs.AVC, VideoCodecs.AV1]
+
+    # 列表(纯字符串)：接受逗号串形态
+    r = await client.put(
+        "/parser/admin/api/config", headers=AUTH, json={"parser_rcache_skip_keywords": "live.bili, live.douyin"}
+    )
+    assert r.status_code == 200
+    assert pconfig.parser_rcache_skip_keywords == ["live.bili", "live.douyin"]
+
+    # 落盘全部为 JSON 安全形态（成员名）
+    saved = _json.loads((tmp_path / "runtime_overrides.json").read_text(encoding="utf-8"))
+    assert saved["parser_bili_video_quality"] == VideoQuality._720P.name
+    assert saved["parser_bili_video_codes"] == ["AVC", "AV1"]
+    assert saved["parser_rcache_skip_keywords"] == ["live.bili", "live.douyin"]
+
+    # 非法枚举成员名 / 非法编码短名 → 422 且内存不变
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_bili_video_quality": "NOT_A_QUALITY"})
+    assert r.status_code == 422
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_bili_video_codes": ["avc", "nope"]})
+    assert r.status_code == 422
+    assert pconfig.parser_bili_video_codes == [VideoCodecs.AVC, VideoCodecs.AV1]
+
+
+async def test_config_number_keys_roundtrip(client, tmp_path, monkeypatch):
+    """新增数值键（API TTL/配额、rcache TTL）受 Field 约束保护。"""
+    from nonebot_plugin_parser.config import pconfig
+
+    monkeypatch.setattr(pconfig, "parser_api_task_ttl", 3600)
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_api_task_ttl": 7200})
+    assert r.status_code == 200
+    assert pconfig.parser_api_task_ttl == 7200
+    # ge=60：低于下限 422，坏值不落内存
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_api_task_ttl": 10})
+    assert r.status_code == 422
+    assert pconfig.parser_api_task_ttl == 7200
+
+
 # ── 黑名单 ──────────────────────────────────────────────────────────
 
 

@@ -24,11 +24,17 @@ import json
 import math
 from typing import Any
 from pathlib import Path
+from collections.abc import Callable
 
-# 覆盖层白名单：字段名 → 管理页展示类型（bool 开关 / number 数值）。
+# 覆盖层白名单：字段名 → 管理页展示类型。
+# kind: bool 开关 / number 数值 / string 文本 / enum 单选(选项见 ENUM_OPTION_PROVIDERS)
+#       / list 列表(页面逗号分隔编辑, 服务端收数组或逗号串)。
 # 逐项依据：这些字段的全部消费点都在调用时读 ``pconfig.X``（渲染/下载/解析/
-# 定时 job 逐次读），无启动期捕获，运行时修改即生效；约束由 Config 的 Field
-# 定义在整模型验证时强制。
+# 定时 job/缓存键计算逐次读），无启动期捕获，运行时修改即生效。
+# 已核实排除（改了不生效，宁缺勿滥）：parser_api_max_concurrent（模块级
+# Semaphore 冻结）、parser_emoji_style/cdn（ClassVar 导入期求值）、
+# parser_proxy/verify_ssl（下载器缓存 client 已烤入）、parser_render_type
+# （渲染后端启动期初始化）、parser_failure_retry_interval（apscheduler 烤入）。
 OVERRIDE_ALLOWLIST: dict[str, str] = {
     # ── 行为开关 ──
     "parser_reaction_enabled": "bool",
@@ -55,7 +61,116 @@ OVERRIDE_ALLOWLIST: dict[str, str] = {
     "parser_douyin_slideshow_per_image": "number",
     "parser_douyin_slideshow_max_duration": "number",
     "parser_douyin_slideshow_timeout": "number",
+    "parser_rcache_ttl": "number",
+    "parser_api_task_ttl": "number",
+    "parser_api_media_quota_mb": "number",
+    "parser_api_media_sig_ttl": "number",
+    # ── 文本 ──
+    "parser_force_prefix": "string",
+    "parser_tdl_ns": "string",
+    # ── 枚举 / 列表 ──
+    "parser_bili_video_quality": "enum",
+    "parser_bili_video_codes": "list",
+    "parser_rcache_skip_keywords": "list",
 }
+
+_ENUM_OPTION_PROVIDERS: dict[str, Callable[[], list[str]]] = {
+    "parser_bili_video_quality": lambda: _enum_names("parser_bili_video_quality"),
+    "parser_bili_video_codes": lambda: _enum_names("parser_bili_video_codes"),
+}
+
+_enum_members_cache: dict[str, list[Any]] = {}
+
+
+def _enum_members(key: str) -> list[Any]:
+    """取枚举字段的可选成员（懒导入 + 进程内缓存；overrides 顶层不依赖三方库）。"""
+    if key not in _enum_members_cache:
+        if key == "parser_bili_video_quality":
+            from bilibili_api.video import VideoQuality
+
+            _enum_members_cache[key] = list(VideoQuality)
+        elif key == "parser_bili_video_codes":
+            from bilibili_api.video import VideoCodecs
+
+            _enum_members_cache[key] = list(VideoCodecs)
+        else:
+            raise ValueError(f"字段 {key} 不是枚举类型")
+    return _enum_members_cache[key]
+
+
+def _enum_names(key: str) -> list[str]:
+    return [m.name for m in _enum_members(key)]
+
+
+def _enum_by_name(key: str, name: str) -> Any:
+    """按成员名（大小写不敏感）取枚举成员，找不到返回 None。"""
+    lowered = name.strip().lower()
+    for m in _enum_members(key):
+        if m.name.lower() == lowered:
+            return m
+    return None
+
+
+def _codes_by_short_name(short: str) -> Any:
+    """B站编码的短名匹配（'av01'/'hvc' 等 value 片段），对齐 config.py 的容错口径。"""
+    from bilibili_api.video import VideoCodecs
+
+    lowered = short.strip().lower()
+    for c in VideoCodecs:
+        if c.name.lower() == lowered:
+            return c
+    for c in VideoCodecs:
+        value = c.value if isinstance(c.value, tuple) else (c.value,)
+        if any(isinstance(p, str) and p.lower() == lowered for p in value):
+            return c
+    return None
+
+
+def _coerce_in(key: str, value: Any) -> Any:
+    """把管理页送来的 JSON 形态（成员名/逗号串）转成 Config 字段接受的原生形态。
+
+    枚举成员 pydantic 只按 value 校验，名称必须在此显式转换；list 字段同时
+    接受数组与逗号分隔串（页面编辑器形态）。
+    """
+    if key == "parser_bili_video_quality":
+        if isinstance(value, str):
+            member = _enum_by_name(key, value)
+            if member is None:
+                raise ValueError(f"parser_bili_video_quality 无效选项: {value}")
+            return member
+        return value
+    if key == "parser_bili_video_codes":
+        items = value if isinstance(value, list) else str(value).split(",")
+        out = []
+        for item in items:
+            if isinstance(item, str):
+                member = _enum_by_name(key, item) or _codes_by_short_name(item)
+                if member is None:
+                    raise ValueError(f"parser_bili_video_codes 无效编码: {item}")
+                out.append(member)
+            else:
+                out.append(item)
+        return out
+    if key == "parser_rcache_skip_keywords":
+        items = value if isinstance(value, list) else str(value).split(",")
+        return [s.strip() for s in items if str(s).strip()]
+    if key == "parser_force_prefix":
+        return str(value).strip()
+    if key == "parser_tdl_ns":
+        return str(value).strip()
+    return value
+
+
+def _json_safe(value: Any) -> Any:
+    """落盘/出 API 的 JSON 安全形态：枚举成员 → 成员名（与 _coerce_in 逆变换）。"""
+    if hasattr(value, "name") and hasattr(type(value), "__members__"):
+        return str(value.name)
+    if isinstance(value, list):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, tuple):
+        return [_json_safe(v) for v in value]
+    return value
+
 
 _OVERRIDES_FILENAME = "runtime_overrides.json"
 
@@ -84,7 +199,7 @@ def _load_raw(path: Path) -> dict[str, Any]:
 
 
 def _validated_updates(pconfig: Any, updates: dict[str, Any]) -> dict[str, Any]:
-    """把 ``updates`` 过白名单后经整模型重新验证，返回 {键: 已验证值}。
+    """把 ``updates`` 过白名单 → 原生形态 coercion → 整模型重新验证。
 
     复用 Config 的 Field 约束（ge/le 等）：单键校验拿不到这些约束，整模型
     ``model_validate`` 可以。任何键非法/值非法抛 ``ValueError``（管理页转 422）。
@@ -94,15 +209,16 @@ def _validated_updates(pconfig: Any, updates: dict[str, Any]) -> dict[str, Any]:
     unknown = [k for k in updates if k not in OVERRIDE_ALLOWLIST]
     if unknown:
         raise ValueError(f"不在可修改白名单内的配置键: {', '.join(sorted(unknown))}")
-    for k, v in updates.items():
+    coerced = {k: _coerce_in(k, v) for k, v in updates.items()}
+    for k, v in coerced.items():
         if OVERRIDE_ALLOWLIST[k] == "number" and isinstance(v, (int, float)) and not math.isfinite(v):
             raise ValueError(f"{k} 的值必须是有限数（收到 {v!r}）")
-    merged = {**pconfig.model_dump(), **updates}
+    merged = {**pconfig.model_dump(), **coerced}
     try:
         fresh = type(pconfig).model_validate(merged)
     except Exception as e:
         raise ValueError(f"配置值未通过校验: {e}") from e
-    return {k: getattr(fresh, k) for k in updates}
+    return {k: getattr(fresh, k) for k in coerced}
 
 
 def apply_updates(pconfig: Any, updates: dict[str, Any], path: Path) -> dict[str, Any]:
@@ -111,13 +227,14 @@ def apply_updates(pconfig: Any, updates: dict[str, Any], path: Path) -> dict[str
     pconfig 是 pydantic v2 默认配置（未 freeze、未开 validate_assignment），
     ``setattr`` 即时生效且不做二次校验——校验已由整模型验证完成。首次覆盖某键
     时留底 .env 值（启动时文件可能为空、``apply_saved_overrides`` 未留底），
-    「恢复默认」才能把内存值拨回去。落盘走原子写（进程崩溃不截断覆盖层）。
+    「恢复默认」才能把内存值拨回去。落盘走原子写（进程崩溃不截断覆盖层），
+    枚举成员以成员名落盘（``_json_safe``，与 ``_coerce_in`` 互逆）。
     """
     validated = _validated_updates(pconfig, updates)
     for key in validated:
         _ENV_BASELINE.setdefault(key, getattr(pconfig, key))
     saved = _load_raw(path)
-    saved.update(validated)
+    saved.update({k: _json_safe(v) for k, v in validated.items()})
     path.parent.mkdir(parents=True, exist_ok=True)
     from .persist import atomic_write_json
 
@@ -182,15 +299,22 @@ def apply_saved_overrides(pconfig: Any) -> list[str]:
 
 
 def list_overrides(pconfig: Any) -> dict[str, Any]:
-    """管理页展示用：白名单字段的当前生效值 + 是否被覆盖层接管 + .env 基线值。"""
+    """管理页展示用：白名单字段的当前生效值 + 是否被覆盖层接管 + .env 基线值。
+
+    值经 :func:`_json_safe`（枚举成员 → 成员名，页面可直接编辑并原样回送）；
+    enum/list 字段附 ``options`` 供前端渲染下拉/提示。
+    """
     saved = _load_raw(overrides_path(pconfig.data_dir))
-    return {
-        key: {
+    out: dict[str, Any] = {}
+    for key, kind in OVERRIDE_ALLOWLIST.items():
+        entry: dict[str, Any] = {
             "type": kind,
-            "value": getattr(pconfig, key),
+            "value": _json_safe(getattr(pconfig, key)),
             "overridden": key in saved,
-            "env_value": _ENV_BASELINE.get(key, getattr(pconfig, key)),
+            "env_value": _json_safe(_ENV_BASELINE.get(key, getattr(pconfig, key))),
             "raw": saved.get(key),
         }
-        for key, kind in OVERRIDE_ALLOWLIST.items()
-    }
+        if key in _ENUM_OPTION_PROVIDERS:
+            entry["options"] = _ENUM_OPTION_PROVIDERS[key]()
+        out[key] = entry
+    return out

@@ -99,8 +99,9 @@ code { background:#12141a; border-radius:4px; padding:1px 5px; font-size:12px; }
       <h2>运行时配置 <span class="badge">即时生效，重启不丢（存 runtime_overrides.json）；
         「恢复默认」回落 .env 值。</span></h2>
       <table id="cfgTable"></table>
-      <div class="cfg-note">仅列出可在运行时热改的白名单字段；
-        启动期字段（API/render/前缀/凭据类）需改 .env 并重启。</div>
+      <div class="cfg-note">仅列出运行时可热改的白名单字段；并发上限/emoji 样式/代理/render 后端
+        等启动期冻结字段与凭据类不在此列，需改 .env 并重启。解析前缀：强制解析触发即时生效，
+        聊天命令名需重启。</div>
     </div>
 
     <div class="card">
@@ -267,38 +268,67 @@ const CFG_LABELS = {
   parser_douyin_slideshow_per_image: ["幻灯片每图时长 (秒)"],
   parser_douyin_slideshow_max_duration: ["幻灯片总长上限 (秒)"],
   parser_douyin_slideshow_timeout: ["幻灯片合成超时 (秒)"],
+  parser_rcache_ttl: ["结果缓存 TTL (秒)"],
+  parser_api_task_ttl: ["API 任务记录保留 (秒)"],
+  parser_api_media_quota_mb: ["API 媒体转存配额 (MB)"],
+  parser_api_media_sig_ttl: ["API 媒体签名有效期 (秒)"],
+  parser_force_prefix: ["解析前缀", "强制解析触发(如 par+链接)即时生效；聊天命令名(par授权 等)重启后用新前缀"],
+  parser_tdl_ns: ["tdl 会话命名空间"],
+  parser_bili_video_quality: ["B站视频画质上限"],
+  parser_bili_video_codes: ["B站视频编码 (逗号分隔)", "可选 avc/av01/av1/hvc/hev 或成员名"],
+  parser_rcache_skip_keywords: ["不参与结果缓存的关键字 (逗号分隔)", "按最终执行的 handler keyword 精确匹配"],
 };
 
 function renderConfig() {
   const tb = $("cfgTable");
-  tb.innerHTML = "<tr><th>配置</th><th>当前值</th><th>状态</th><th style='width:220px'>修改</th></tr>";
+  tb.innerHTML = "<tr><th>配置</th><th>当前值</th><th>状态</th><th style='width:260px'>修改</th></tr>";
   for (const [key, info] of Object.entries(META.config)) {
-    const [label] = CFG_LABELS[key] || [key];
+    const [label, hint] = CFG_LABELS[key] || [key];
     const tr = document.createElement("tr");
-    const isBool = info.type === "bool";
-    const input = isBool
-      ? `<input type="checkbox" id="cfg_${key}" ${info.value ? "checked" : ""}>`
-      : `<input type="number" id="cfg_${key}" step="any" style="width:120px" value="${info.value}">`;
+    let input = "";
+    if (info.type === "bool") {
+      input = `<input type="checkbox" id="cfg_${key}" ${info.value ? "checked" : ""}>`;
+    } else if (info.type === "enum") {
+      const opts = (info.options || []).map(o =>
+        `<option value="${esc(o)}"${o === info.value ? " selected" : ""}>${esc(o)}</option>`).join("");
+      input = `<select id="cfg_${key}">${opts}</select>`;
+    } else if (info.type === "list") {
+      input = `<input type="text" id="cfg_${key}" style="width:210px" value="${esc((info.value || []).join(", "))}">`;
+    } else if (info.type === "string") {
+      input = `<input type="text" id="cfg_${key}" style="width:150px" value="${esc(info.value ?? "")}">`;
+    } else {
+      input = `<input type="number" id="cfg_${key}" step="any" style="width:120px" value="${info.value}">`;
+    }
     const state = info.overridden
-      ? `<span class="tag">已覆盖</span> <span class="muted small">.env: ${info.env_value}</span>`
-      : `<span class="muted small">.env</span>`;
-    tr.innerHTML = `<td>${label}<br><code class="muted small">${key}</code></td>
-                    <td>${info.value}</td><td>${state}</td>
+      ? `<span class="tag">已覆盖</span> <span class="muted small">.env: ${esc(JSON.stringify(info.env_value))}</span>`
+      : '<span class="muted small">.env</span>';
+    tr.innerHTML = `<td title="${esc(hint || "")}">${esc(label)}<br><code class="muted small">${key}</code></td>
+                    <td>${esc(JSON.stringify(info.value))}</td><td>${state}</td>
                     <td><div style="display:flex;gap:6px;align-items:center;">${input}
-                      <button onclick="saveCfg('${key}')">保存</button>
-                      ${info.overridden ? `<button onclick="resetCfg('${key}')">恢复默认</button>` : ""}
+                      <button class="cfg-save" data-key="${key}">保存</button>
+                      ${info.overridden ? `<button class="cfg-reset" data-key="${key}">恢复默认</button>` : ""}
                     </div></td>`;
+    tr.querySelector(".cfg-save").addEventListener("click", () => saveCfg(key));
+    const rb = tr.querySelector(".cfg-reset");
+    if (rb) rb.addEventListener("click", () => resetCfg(key));
     tb.appendChild(tr);
   }
 }
 async function saveCfg(key) {
   const el = $(`cfg_${key}`);
   const info = META.config[key];
-  if (info.type !== "bool" && el.value.trim() === "") {
-    toast("请输入数值后再保存", true);
-    return;
+  let value;
+  if (info.type === "bool") value = el.checked;
+  else if (info.type === "enum") value = el.value;
+  else if (info.type === "list") {
+    value = el.value.split(/[,，、]/).map(s => s.trim()).filter(Boolean);
+    if (!value.length) { toast("请输入至少一项", true); return; }
   }
-  const value = info.type === "bool" ? el.checked : Number(el.value);
+  else if (info.type === "string") value = el.value.trim();
+  else {
+    if (el.value.trim() === "") { toast("请输入数值后再保存", true); return; }
+    value = Number(el.value);
+  }
   try {
     await api("config", "PUT", { [key]: value });
     await reloadMeta();

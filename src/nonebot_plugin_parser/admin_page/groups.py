@@ -121,15 +121,14 @@ async def collect_groups() -> dict[str, Any]:
 
 
 async def _collect_all() -> dict[str, Any]:
+    """聚合在线群的实时列表与群级设置（只含 bot 实际所在的群）。"""
     from nonebot import get_bots
 
     from ..platform_switch import (
-        GLOBAL_GROUP_KEY,
-        settings_group_keys,
         group_disabled_platforms,
         global_disabled_platforms,
     )
-    from ..douyin_slides_switch import legacy_group_keys, is_slides_legacy_group
+    from ..douyin_slides_switch import is_slides_legacy_group
 
     live: dict[str, dict[str, Any]] = {}
     bots: list[dict[str, Any]] = []
@@ -143,19 +142,7 @@ async def _collect_all() -> dict[str, Any]:
             continue
         bots.append(result)
 
-    # bot 离线/已退群但留有定制的群：以 offline 呈现，开关照常可改
     global_disabled = sorted(global_disabled_platforms())
-    for key in {*settings_group_keys(), *legacy_group_keys()}:
-        if key == GLOBAL_GROUP_KEY or key in live:
-            continue
-        live[key] = {
-            "group_key": key,
-            "group_id": key.rsplit("_", 1)[-1],
-            "name": None,
-            "scope": key.rsplit("_", 1)[0],
-            "bots": [],
-        }
-
     groups = []
     for key in sorted(live):
         g = live[key]
@@ -165,100 +152,108 @@ async def _collect_all() -> dict[str, Any]:
         g["slides_legacy"] = is_slides_legacy_group(key)
         groups.append(g)
 
-    return {"bots": bots, "groups": groups}
+    # 只呈现 bot 实际所在的在线群（用户要求）。bot 退群后残留的群级设置仍在
+    # disabled_platforms.json / douyin_slides_legacy.json 中，但不再产生任何效果
+    # （没有消息就没有判定入口），自然休眠。
+    return {"bots": bots, "groups": [g for g in groups if g["online"]]}
 
 
-# ── 用户列表（授权设置的用户选择器数据源） ──────────────────────────
+# ── 群成员列表（授权设置的用户选择器数据源） ────────────────────────
 
-_users_cache_lock = asyncio.Lock()
-_users_cache: tuple[float, dict[str, Any]] | None = None
-
-
-def invalidate_users_cache() -> None:
-    """失效用户列表缓存。当前无调用方（授权/群设置写入不影响好友数据），
-    作为对称 API 保留，供未来好友数据变更的写入路径配对失效。"""
-    global _users_cache
-    _users_cache = None
+_member_cache_lock = asyncio.Lock()
+_member_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+"""按 scope（group_key 或 ``<all>``）的 3s TTL 缓存，防连点放大协议端负载。"""
 
 
-async def _collect_bot_users(bot: Any) -> tuple[list[dict[str, Any]], str | None]:
-    """采集单个 bot 的好友/用户列表（OneBot v11 底层 = ``get_friend_list``）。
+async def _collect_bot_group_members(bot: Any, group_id: str) -> tuple[list[dict[str, Any]], str | None]:
+    """采集单个 bot 在单个群的成员列表（OneBot v11 底层 = ``get_group_member_list``）。
 
-    容错与 ``_collect_bot`` 同口径：超时/协议端异常转 error 文案返回，
-    bot 行保留在响应里（前端可区分「无好友」与「查询失败」）。
+    容错与 ``_collect_bot`` 同口径：超时/协议端异常转 error 文案返回。
     """
-    from nonebot_plugin_uninfo import get_interface
+    from nonebot_plugin_uninfo import SceneType, get_interface
 
     interface = get_interface(bot)
     if interface is None:
         return [], f"适配器 {bot.adapter.get_name()} 不被 uninfo 支持"
     try:
-        users = await asyncio.wait_for(interface.get_users(), timeout=_QUERY_TIMEOUT)
+        members = await asyncio.wait_for(interface.get_members(SceneType.GROUP, group_id), timeout=_QUERY_TIMEOUT)
     except asyncio.TimeoutError:
-        return [], "用户列表查询超时(协议端无响应)"
+        return [], "群成员查询超时(协议端无响应)"
     except Exception:
-        logger.opt(exception=True).debug(f"admin_page: bot {bot.self_id} 用户列表查询失败")
-        return [], "用户列表查询失败(协议端异常)"
+        logger.opt(exception=True).debug(f"admin_page: bot {bot.self_id} 群成员查询失败")
+        return [], "群成员查询失败(协议端异常)"
     out = [
-        {"user_id": u.id, "name": u.name or u.nick or "", "bot": bot.self_id}
-        for u in users
-        if u.id != bot.self_id  # 排除 bot 自己
+        # 群名片优先（管理员视角最有辨识度），回落昵称/用户名；排除 bot 自己
+        {"user_id": m.user.id, "name": m.nick or m.user.name or m.user.nick or ""}
+        for m in members
+        if m.user.id != bot.self_id
     ]
     return out, None
 
 
-async def collect_users() -> dict[str, Any]:
-    """实时采集全部在线 bot 可见的用户（好友），供授权设置的用户选择器。
+async def collect_group_members(group_key: str | None) -> dict[str, Any]:
+    """实时采集在线群的成员，供授权设置的用户选择器。
 
-    与群列表同一容错/缓存口径：单 bot 独立超时报错；3s TTL 缓存锁内单飞。
+    ``group_key=None`` 合并**全部在线群**的成员（跨群去重）；指定群键则只取该群
+    （群不在线/不存在抛 ``ValueError``，路由层转 422）。群列表复用
+    :func:`collect_groups` 的 TTL 缓存（成员查询只对在线群发起）。
+
     返回::
 
-        {"bots": [{self_id, adapter, users, error}],
-         "users": [{user_id, name, bots: [self_id...]}]  # 按 user_id 去重合并
+        {"bots": [{self_id, group, members, error}],   # 每 (bot, 群) 一行
+         "users": [{user_id, name, groups: [群名...]}]}  # 按 user_id 跨群去重
         }
     """
-    global _users_cache
     import time
 
-    async with _users_cache_lock:
-        if _users_cache is not None and time.monotonic() - _users_cache[0] < _GROUPS_CACHE_TTL:
-            return _users_cache[1]
+    cache_key = group_key or "<all>"
+    async with _member_cache_lock:
+        cached = _member_cache.get(cache_key)
+        if cached is not None and time.monotonic() - cached[0] < _GROUPS_CACHE_TTL:
+            return cached[1]
+
         from nonebot import get_bots
 
-        bots: list[dict[str, Any]] = []
+        groups_data = await collect_groups()
+        online = [g for g in groups_data["groups"] if g["online"]]
+        if group_key is not None:
+            targets = [g for g in online if g["group_key"] == group_key]
+            if not targets:
+                raise ValueError(f"群不在线或不存在: {group_key}")
+        else:
+            targets = online
+
+        bots_map = get_bots()
+        tasks: list[Any] = []
+        meta: list[tuple[Any, dict[str, Any]]] = []
+        for g in targets:
+            for bot_id in g["bots"]:
+                bot = bots_map.get(bot_id)
+                if bot is None:
+                    continue
+                tasks.append(_collect_bot_group_members(bot, g["group_id"]))
+                meta.append((bot, g))
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        bots_out: list[dict[str, Any]] = []
         merged: dict[str, dict[str, Any]] = {}
-        bot_list = list(get_bots().values())
-        results = await asyncio.gather(*(_collect_bot_users(b) for b in bot_list), return_exceptions=True)
-        for bot, result in zip(bot_list, results):
+        for (bot, g), result in zip(meta, results):
             if isinstance(result, BaseException):
-                logger.opt(exception=result).debug(f"admin_page: bot {bot.self_id} 用户采集异常")
-                bots.append(
-                    {
-                        "self_id": bot.self_id,
-                        "adapter": bot.adapter.get_name(),
-                        "users": 0,
-                        "error": "用户列表查询失败(采集链异常)",
-                    }
-                )
-                continue
-            users, error = result
-            bots.append(
-                {
-                    "self_id": bot.self_id,
-                    "adapter": bot.adapter.get_name(),
-                    "users": len(users),
-                    "error": error,
-                }
-            )
+                logger.opt(exception=result).debug(f"admin_page: bot {bot.self_id} 群成员采集异常")
+                members, error = [], "群成员查询失败(采集链异常)"
+            else:
+                members, error = result
+            bots_out.append({"self_id": bot.self_id, "group": g["group_key"], "members": len(members), "error": error})
             if error:
                 continue
-            for u in users:
-                entry = merged.setdefault(u["user_id"], {"user_id": u["user_id"], "name": "", "bots": []})
+            group_label = g["name"] or g["group_id"]
+            for u in members:
+                entry = merged.setdefault(u["user_id"], {"user_id": u["user_id"], "name": "", "groups": []})
                 if u["name"] and not entry["name"]:
                     entry["name"] = u["name"]
-                if bot.self_id not in entry["bots"]:
-                    entry["bots"].append(bot.self_id)
+                if group_label not in entry["groups"]:
+                    entry["groups"].append(group_label)
 
-        result_data = {"bots": bots, "users": sorted(merged.values(), key=lambda x: x["user_id"])}
-        _users_cache = (time.monotonic(), result_data)
+        result_data = {"bots": bots_out, "users": sorted(merged.values(), key=lambda x: x["user_id"])}
+        _member_cache[cache_key] = (time.monotonic(), result_data)
         return result_data

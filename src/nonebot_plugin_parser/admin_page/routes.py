@@ -134,7 +134,7 @@ def _validate_platforms(platforms: list[str]) -> set[str]:
 
 def build_router() -> "APIRouter":
     """构建并返回管理页路由（仅在 fastapi 可用时由 admin_page/__init__.py 调用）。"""
-    from fastapi import Header, Request, Response, APIRouter, HTTPException
+    from fastapi import Query, Header, Request, Response, APIRouter, HTTPException
     from pydantic import Field, BaseModel
     from fastapi.responses import HTMLResponse
 
@@ -434,11 +434,20 @@ def build_router() -> "APIRouter":
         response: Response,
         authorization: str | None = Header(None),
         x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+        group_key: str | None = Query(None),
     ) -> dict[str, Any]:
-        """实时用户列表（好友），授权设置的用户选择器数据源。"""
+        """实时群成员列表（授权设置的用户选择器数据源）。
+
+        ``group_key`` 缺省 = 合并全部在线群的成员；指定 = 只取该群（不在线/不存在 422）。
+        """
         _check_auth(request, authorization, x_admin_token)
         response.headers["Cache-Control"] = "no-store"
-        return await groups.collect_users()
+        if group_key is not None:
+            _validate_group_key(group_key)
+        try:
+            return await groups.collect_group_members(group_key)
+        except ValueError as e:
+            raise HTTPException(422, detail=str(e)) from e
 
     def _resolve_grant_items(items: list[str]) -> list[str]:
         """受控项归一（语义键/命令名/别名均接受），未识别项 422。"""

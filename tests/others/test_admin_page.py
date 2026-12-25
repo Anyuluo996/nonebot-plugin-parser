@@ -41,7 +41,7 @@ async def admin_env(tmp_path, monkeypatch):
     monkeypatch.setattr(slides_mod, "_LEGACY_GROUPS", set())
     monkeypatch.setattr(slides_mod, "save_legacy_groups", lambda: None)
     monkeypatch.setattr(groups_mod, "_cache", None)  # 群列表 TTL 缓存逐用例清空
-    monkeypatch.setattr(groups_mod, "_users_cache", None)  # 用户列表 TTL 缓存同上
+    monkeypatch.setattr(groups_mod, "_member_cache", {})  # 群成员 TTL 缓存同上
     monkeypatch.setattr(auth, "_BLACKLIST", set())
     monkeypatch.setattr(auth, "_save_blacklist", lambda: None)
     monkeypatch.setattr(auth, "_GRANTS", {"global": {}, "groups": {}})
@@ -246,8 +246,8 @@ class _FakeInterface:
         return self._scenes
 
 
-async def test_groups_realtime_and_offline_merge(client, monkeypatch):
-    """在线群实时采集 + 群键口径与 get_group_key 一致 + 离线定制群合并。"""
+async def test_groups_realtime_online_only(client, monkeypatch):
+    """在线群实时采集 + 群键口径与 get_group_key 一致 + 离线群不再呈现（只显示在线群聊）。"""
     from types import SimpleNamespace
 
     import nonebot as nb
@@ -281,10 +281,10 @@ async def test_groups_realtime_and_offline_merge(client, monkeypatch):
     assert g["name"] == "测试群"
     assert g["slides_legacy"] is True
     assert g["disabled"] == []
-    # 离线定制群照常呈现
-    off = by_key["QQClient_999"]
-    assert off["online"] is False
-    assert off["disabled"] == ["nga"]
+    # 离线群不再呈现（群列表只显示在线群聊）；其残留设置仍在本地 JSON 中自然休眠
+    assert "QQClient_999" not in by_key
+    assert ps_mod._DISABLED_PLATFORMS_DICT.get("QQClient_999") == {"nga"}
+    assert all(gg["online"] for gg in body["groups"])
 
 
 async def test_groups_bot_error_isolated(client, monkeypatch):
@@ -674,66 +674,108 @@ async def test_blacklist_add_remove_and_conflict(client, monkeypatch):
 # ── 用户列表 / 授权写入 / 群定制删除 ────────────────────────────────
 
 
-class _FakeUser:
-    def __init__(self, id: str, name: str | None, nick: str | None = None):
+class _FakeMemberUser:
+    def __init__(self, id: str, name: str | None = None, nick: str | None = None):
         self.id = id
         self.name = name
         self.nick = nick
 
 
-class _FakeUserInterface:
-    def __init__(self, users: list[_FakeUser]):
-        self._users = users
+class _FakeMember:
+    def __init__(self, user: _FakeMemberUser, nick: str | None = None):
+        self.user = user
+        self.nick = nick
+
+
+class _FakeGroupInterface:
+    """群列表 + 群成员双能力 fake（collect_group_members 会先走 collect_groups）。"""
+
+    def __init__(
+        self,
+        scenes: list[_FakeScene],
+        members_by_group: dict[str, list[_FakeMember]] | None = None,
+        *,
+        members_raise: bool = False,
+    ):
+        self._scenes = scenes
+        self._members = members_by_group or {}
+        self._raise = members_raise
 
     def basic_info(self) -> dict[str, Any]:
         return {"self_id": "10000", "adapter": "onebot11", "scope": _FakeScope.qq_client}
 
-    async def get_users(self) -> list[_FakeUser]:
-        return self._users
+    async def get_scenes(self, scene_type: Any, **_: Any) -> list[_FakeScene]:
+        return self._scenes
+
+    async def get_members(self, scene_type: Any, scene_id: str, **_: Any) -> list[_FakeMember]:
+        if self._raise:
+            raise RuntimeError("napcat exploded")
+        return self._members.get(scene_id, [])
 
 
-async def test_users_endpoint_dedup_and_exclusion(client, monkeypatch):
-    """好友列表实时采集：bot 自身排除、跨 bot 去重合并、单 bot 错误隔离。"""
+async def test_users_group_members_merged(client, monkeypatch):
+    """群成员采集：指定群只取该群；缺省合并全部在线群并跨群去重；群名片优先。"""
     import nonebot as nb
     import nonebot_plugin_uninfo as uninfo
 
-    class _Bot2(_FakeBot):
-        def __init__(self):
-            super().__init__("20000")
+    scenes = [_FakeScene("123", "测试群"), _FakeScene("456", "二号群")]
+    members = {
+        "123": [
+            _FakeMember(_FakeMemberUser("111", "张三"), nick="群名片甲"),
+            _FakeMember(_FakeMemberUser("222", "李四")),
+            _FakeMember(_FakeMemberUser("10000", "bot自己")),
+        ],
+        "456": [_FakeMember(_FakeMemberUser("111", "张三")), _FakeMember(_FakeMemberUser("333"))],
+    }
+    monkeypatch.setattr(nb, "get_bots", lambda: {"10000": _FakeBot("10000")})
+    monkeypatch.setattr(uninfo, "get_interface", lambda bot: _FakeGroupInterface(scenes, members))
 
-    users1 = [_FakeUser("111", "张三"), _FakeUser("10000", "bot自己")]
-    monkeypatch.setattr(nb, "get_bots", lambda: {"10000": _FakeBot("10000"), "20000": _Bot2()})
-    interfaces = {"10000": _FakeUserInterface(users1)}
-    monkeypatch.setattr(
-        uninfo, "get_interface", lambda bot: interfaces.get(bot.self_id)
-    )  # bot 20000 无 interface → 错误隔离
+    # 指定群：只取该群成员，群名片优先于昵称，bot 自身排除
+    r = await client.get("/parser/admin/api/users", headers=AUTH, params={"group_key": "QQClient_123"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["users"] == [
+        {"user_id": "111", "name": "群名片甲", "groups": ["测试群"]},
+        {"user_id": "222", "name": "李四", "groups": ["测试群"]},
+    ]
+    assert body["bots"][0]["members"] == 2
+    assert body["bots"][0]["error"] is None
 
+    # 缺省：合并全部在线群，跨群去重（111 出现在两群）
     r = await client.get("/parser/admin/api/users", headers=AUTH)
     assert r.status_code == 200
     body = r.json()
-    assert body["bots"][0]["error"] is None
-    assert body["bots"][0]["users"] == 1
-    assert body["bots"][1]["error"] is not None
-    assert body["users"] == [{"user_id": "111", "name": "张三", "bots": ["10000"]}]
+    assert body["users"] == [
+        {"user_id": "111", "name": "群名片甲", "groups": ["测试群", "二号群"]},
+        {"user_id": "222", "name": "李四", "groups": ["测试群"]},
+        {"user_id": "333", "name": "", "groups": ["二号群"]},
+    ]
 
 
-async def test_users_endpoint_protocol_error_isolated(client, monkeypatch):
-    """协议端异常（超时/网络）的 bot 保留错误行，不静默消失。"""
+async def test_users_unknown_group_422(client, monkeypatch):
+    """指定不在线/不存在的群 → 422。"""
     import nonebot as nb
     import nonebot_plugin_uninfo as uninfo
-
-    class _BoomInterface(_FakeUserInterface):
-        async def get_users(self):
-            raise RuntimeError("napcat exploded")
 
     monkeypatch.setattr(nb, "get_bots", lambda: {"10000": _FakeBot("10000")})
-    monkeypatch.setattr(uninfo, "get_interface", lambda bot: _BoomInterface([]))
+    monkeypatch.setattr(uninfo, "get_interface", lambda bot: _FakeGroupInterface([], {}))
+    r = await client.get("/parser/admin/api/users", headers=AUTH, params={"group_key": "QQClient_999"})
+    assert r.status_code == 422
+
+
+async def test_users_protocol_error_isolated(client, monkeypatch):
+    """协议端异常的 (bot, 群) 保留错误行，不静默消失。"""
+    import nonebot as nb
+    import nonebot_plugin_uninfo as uninfo
+
+    scenes = [_FakeScene("123", "测试群")]
+    monkeypatch.setattr(nb, "get_bots", lambda: {"10000": _FakeBot("10000")})
+    monkeypatch.setattr(uninfo, "get_interface", lambda bot: _FakeGroupInterface(scenes, {}, members_raise=True))
 
     r = await client.get("/parser/admin/api/users", headers=AUTH)
     assert r.status_code == 200
     body = r.json()
-    assert len(body["bots"]) == 1
-    assert body["bots"][0]["error"] == "用户列表查询失败(协议端异常)"
+    assert body["bots"][0]["error"] == "群成员查询失败(协议端异常)"
     assert body["users"] == []
 
 

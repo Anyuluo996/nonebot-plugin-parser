@@ -136,12 +136,14 @@ code { background:#12141a; border-radius:4px; padding:1px 5px; font-size:12px; }
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">
         <input type="text" id="grantUser" list="userDatalist" placeholder="用户 ID" style="width:180px">
         <datalist id="userDatalist"></datalist>
-        <select id="grantScope" style="max-width:300px"><option value="">全局（跨群生效）</option></select>
+        <select id="grantScope" style="max-width:300px"><option value="">全局（合并全部在线群成员）</option></select>
         <button class="primary" id="btnGrant">授权</button>
         <button id="btnRevoke">撤销</button>
+        <span id="grantUsersInfo" class="muted small"></span>
       </div>
       <div id="grantItemsBox" class="plat-grid" style="margin-bottom:4px"></div>
-      <div class="section-tip">受控项覆盖：强制解析 / 各凭据登录命令。用户列表来自协议端好友（实时）。</div>
+      <div class="section-tip">受控项覆盖：强制解析 / 各凭据登录命令。
+        用户列表 = 所选范围群的成员（切换范围自动重新拉取）。</div>
       <div id="grantList" class="small"></div>
     </div>
 
@@ -215,7 +217,7 @@ async function connect() {
     $("content").style.display = "";
     renderAll();
     loadGroups();
-    loadUsers();
+    loadUsers(null);
   } catch (e) { toast(e.message, true); }
 }
 
@@ -568,15 +570,23 @@ $("btnBlDel").onclick = async () => {
 /* ── 授权名单（可写） ─────────────────────────────────── */
 let USERS = null;
 
-async function loadUsers() {
+async function loadUsers(scope) {
   $("btnReloadUsers").disabled = true;
+  $("grantUsersInfo").textContent = "加载中...";
   try {
-    USERS = await api("users");
+    USERS = await api("users" + (scope ? `?group_key=${encodeURIComponent(scope)}` : ""));
+    const n = (USERS.users || []).length;
+    $("grantUsersInfo").textContent = `已加载 ${n} 人（${scope ? grantScopeLabel(scope) : "全部在线群成员"}）`;
     renderGrantForm();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    $("grantUsersInfo").textContent = "加载失败";
+    toast(e.message, true);
+  }
   $("btnReloadUsers").disabled = false;
 }
-$("btnReloadUsers").onclick = loadUsers;
+$("btnReloadUsers").onclick = () => loadUsers($("grantScope").value || null);
+/* 范围切换 → 拉取该范围群的成员（全局 = 全部在线群成员合集） */
+$("grantScope").addEventListener("change", () => loadUsers($("grantScope").value || null));
 
 function renderGrantForm() {
   /* datalist：已有授权用户 + 协议端好友，均可见可选 */
@@ -590,7 +600,8 @@ function renderGrantForm() {
   };
   Object.keys(gr.global).forEach(uid => push(uid, uid));
   Object.values(gr.groups).forEach(d => Object.keys(d).forEach(uid => push(uid, uid)));
-  (USERS?.users || []).forEach(u => push(u.user_id, `${u.name}（${u.user_id}）`));
+  (USERS?.users || []).forEach(u =>
+    push(u.user_id, `${u.name || u.user_id}（${u.user_id}${u.groups?.length ? "，" + u.groups.join("/") : ""}）`));
   $("userDatalist").innerHTML = opts.join("");
 
   /* 受控项勾选框 */

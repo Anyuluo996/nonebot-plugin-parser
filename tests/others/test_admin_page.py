@@ -117,6 +117,30 @@ async def test_meta_payload_shape(client, monkeypatch):
     assert body["grants"]["global"] == {"10086": []}
 
 
+def test_page_javascript_parses(tmp_path):
+    """回归：PAGE_HTML 是 Python 三引号字符串，会把 JS 里的 ``\\n`` 等转义解释成
+    真实控制字符，字符串字面量被截断 → 整页 JS SyntaxError，而 HTML/HTTP 层单测
+    全绿（2026-12-25 实测翻车：g.bots.join("\\n") 在服务页炸 "Invalid or unexpected
+    token"）。用 ``node --check`` 对内联脚本做真语法校验兜住这类盲区
+    （本地与 GitHub runner 均预装 node；缺席则 skip）。"""
+    import re
+    import shutil
+    import subprocess
+
+    from nonebot_plugin_parser.admin_page.page import PAGE_HTML
+
+    if shutil.which("node") is None:
+        pytest.skip("node 不可用，跳过内联 JS 语法校验")
+    m = re.search(r"<script>(.*)</script>", PAGE_HTML, re.DOTALL)
+    assert m, "PAGE_HTML 未找到内联脚本"
+    js_file = tmp_path / "admin_inline.js"
+    js_file.write_text(m.group(1), encoding="utf-8")
+    r = subprocess.run(["node", "--check", str(js_file)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, f"管理页内联 JS 语法错误: {r.stderr[:500]}"
+    # 反斜杠转义被 Python 吞掉的直接信号：JS 段内不允许出现裸控制字符
+    assert not any(c in m.group(1) for c in ("\r", "\x0b", "\x0c"))
+
+
 # ── 实时群列表 ──────────────────────────────────────────────────────
 
 

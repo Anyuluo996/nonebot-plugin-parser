@@ -357,7 +357,7 @@ function renderGroups() {
       `<span class="tag off${gOff.has(p) ? " global-off" : ""}">${esc(platName(p))}</span>`).join("")
       || '<span class="muted small">无定制</span>';
     tr.innerHTML = `<td>${esc(name)}<br><code class="muted small">${esc(g.group_key)}</code></td>
-      <td>${esc(g.bots.join("\n")).replace(/\n/g, "<br>") || '<span class="muted">离线</span>'}</td>
+      <td>${g.bots.map(esc).join("<br>") || '<span class="muted">离线</span>'}</td>
       <td>${status}<div style="margin-top:2px">${chips}</div></td>
       <td>${g.slides_legacy ? '<span class="tag">逐项发送</span>' : '<span class="muted small">合成视频</span>'}</td>
       <td class="row-actions"><button data-key="${esc(g.group_key)}">编辑</button></td>`;

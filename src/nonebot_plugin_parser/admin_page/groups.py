@@ -166,3 +166,99 @@ async def _collect_all() -> dict[str, Any]:
         groups.append(g)
 
     return {"bots": bots, "groups": groups}
+
+
+# ── 用户列表（授权设置的用户选择器数据源） ──────────────────────────
+
+_users_cache_lock = asyncio.Lock()
+_users_cache: tuple[float, dict[str, Any]] | None = None
+
+
+def invalidate_users_cache() -> None:
+    """失效用户列表缓存。当前无调用方（授权/群设置写入不影响好友数据），
+    作为对称 API 保留，供未来好友数据变更的写入路径配对失效。"""
+    global _users_cache
+    _users_cache = None
+
+
+async def _collect_bot_users(bot: Any) -> tuple[list[dict[str, Any]], str | None]:
+    """采集单个 bot 的好友/用户列表（OneBot v11 底层 = ``get_friend_list``）。
+
+    容错与 ``_collect_bot`` 同口径：超时/协议端异常转 error 文案返回，
+    bot 行保留在响应里（前端可区分「无好友」与「查询失败」）。
+    """
+    from nonebot_plugin_uninfo import get_interface
+
+    interface = get_interface(bot)
+    if interface is None:
+        return [], f"适配器 {bot.adapter.get_name()} 不被 uninfo 支持"
+    try:
+        users = await asyncio.wait_for(interface.get_users(), timeout=_QUERY_TIMEOUT)
+    except asyncio.TimeoutError:
+        return [], "用户列表查询超时(协议端无响应)"
+    except Exception:
+        logger.opt(exception=True).debug(f"admin_page: bot {bot.self_id} 用户列表查询失败")
+        return [], "用户列表查询失败(协议端异常)"
+    out = [
+        {"user_id": u.id, "name": u.name or u.nick or "", "bot": bot.self_id}
+        for u in users
+        if u.id != bot.self_id  # 排除 bot 自己
+    ]
+    return out, None
+
+
+async def collect_users() -> dict[str, Any]:
+    """实时采集全部在线 bot 可见的用户（好友），供授权设置的用户选择器。
+
+    与群列表同一容错/缓存口径：单 bot 独立超时报错；3s TTL 缓存锁内单飞。
+    返回::
+
+        {"bots": [{self_id, adapter, users, error}],
+         "users": [{user_id, name, bots: [self_id...]}]  # 按 user_id 去重合并
+        }
+    """
+    global _users_cache
+    import time
+
+    async with _users_cache_lock:
+        if _users_cache is not None and time.monotonic() - _users_cache[0] < _GROUPS_CACHE_TTL:
+            return _users_cache[1]
+        from nonebot import get_bots
+
+        bots: list[dict[str, Any]] = []
+        merged: dict[str, dict[str, Any]] = {}
+        bot_list = list(get_bots().values())
+        results = await asyncio.gather(*(_collect_bot_users(b) for b in bot_list), return_exceptions=True)
+        for bot, result in zip(bot_list, results):
+            if isinstance(result, BaseException):
+                logger.opt(exception=result).debug(f"admin_page: bot {bot.self_id} 用户采集异常")
+                bots.append(
+                    {
+                        "self_id": bot.self_id,
+                        "adapter": bot.adapter.get_name(),
+                        "users": 0,
+                        "error": "用户列表查询失败(采集链异常)",
+                    }
+                )
+                continue
+            users, error = result
+            bots.append(
+                {
+                    "self_id": bot.self_id,
+                    "adapter": bot.adapter.get_name(),
+                    "users": len(users),
+                    "error": error,
+                }
+            )
+            if error:
+                continue
+            for u in users:
+                entry = merged.setdefault(u["user_id"], {"user_id": u["user_id"], "name": "", "bots": []})
+                if u["name"] and not entry["name"]:
+                    entry["name"] = u["name"]
+                if bot.self_id not in entry["bots"]:
+                    entry["bots"].append(bot.self_id)
+
+        result_data = {"bots": bots, "users": sorted(merged.values(), key=lambda x: x["user_id"])}
+        _users_cache = (time.monotonic(), result_data)
+        return result_data

@@ -131,7 +131,17 @@ code { background:#12141a; border-radius:4px; padding:1px 5px; font-size:12px; }
     </div>
 
     <div class="card">
-      <h2>授权名单 <span class="badge">只读；改动请用聊天命令 par授权 / par全局授权</span></h2>
+      <h2>授权名单 <span class="badge">按用户 + 受控项授权；不勾选受控项 = 「全部受控项」</span>
+        <button id="btnReloadUsers" style="margin-left:auto">刷新用户列表</button></h2>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">
+        <input type="text" id="grantUser" list="userDatalist" placeholder="用户 ID" style="width:180px">
+        <datalist id="userDatalist"></datalist>
+        <select id="grantScope" style="max-width:300px"><option value="">全局（跨群生效）</option></select>
+        <button class="primary" id="btnGrant">授权</button>
+        <button id="btnRevoke">撤销</button>
+      </div>
+      <div id="grantItemsBox" class="plat-grid" style="margin-bottom:4px"></div>
+      <div class="section-tip">受控项覆盖：强制解析 / 各凭据登录命令。用户列表来自协议端好友（实时）。</div>
       <div id="grantList" class="small"></div>
     </div>
 
@@ -149,6 +159,7 @@ code { background:#12141a; border-radius:4px; padding:1px 5px; font-size:12px; }
     <button class="primary" id="dlgSave">保存</button>
     <button id="dlgAllOn">全部开启</button>
     <button id="dlgAllOff">全部关闭</button>
+    <button class="danger" id="dlgDelete">删除本群定制</button>
     <button onclick="document.getElementById('grpDlg').close()">取消</button>
     <span id="dlgMsg" class="muted small" style="align-self:center"></span>
   </div>
@@ -204,6 +215,7 @@ async function connect() {
     $("content").style.display = "";
     renderAll();
     loadGroups();
+    loadUsers();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -429,6 +441,7 @@ async function loadGroups() {
   try {
     GROUPS = await api("groups");
     renderBots(); renderGroups();
+    renderGrantForm();  // 群列表到达后重建授权范围下拉，防 users 先到时停在「全局」唯一项
   } catch (e) { toast(e.message, true); }
   $("btnRefreshGroups").disabled = false;
 }
@@ -519,6 +532,17 @@ $("dlgSave").onclick = async () => {
     toast("群设置已保存并即时生效");
   } catch (e) { $("dlgMsg").textContent = e.message; }
 };
+$("dlgDelete").onclick = async () => {
+  if (!dlgGroup) return;
+  const what = dlgGroup.online ? "bot 仍在该群，将恢复默认全开" : "离线残留将从群列表消失";
+  if (!confirm(`删除群「${dlgGroup.name || dlgGroup.group_id}」的全部定制？\n（${what}；不会让 bot 退群）`)) return;
+  try {
+    await api(`groups/${encodeURIComponent(dlgGroup.group_key)}`, "DELETE");
+    $("grpDlg").close();
+    await loadGroups();
+    toast("群定制已删除");
+  } catch (e) { $("dlgMsg").textContent = e.message; }
+};
 
 /* ── 黑名单 ───────────────────────────────────────────── */
 function renderBlacklist() {
@@ -541,20 +565,111 @@ $("btnBlDel").onclick = async () => {
   catch (e) { toast(e.message, true); }
 };
 
-/* ── 授权名单（只读） ─────────────────────────────────── */
-function fmtGrants(dict) {
-  return Object.entries(dict).map(([uid, items]) =>
-    `<div>${esc(uid)} — ${items.length ? esc(items.join("、")) : "全部受控项"}</div>`).join("")
-    || '<span class="muted">空</span>';
+/* ── 授权名单（可写） ─────────────────────────────────── */
+let USERS = null;
+
+async function loadUsers() {
+  $("btnReloadUsers").disabled = true;
+  try {
+    USERS = await api("users");
+    renderGrantForm();
+  } catch (e) { toast(e.message, true); }
+  $("btnReloadUsers").disabled = false;
 }
-function renderGrants() {
+$("btnReloadUsers").onclick = loadUsers;
+
+function renderGrantForm() {
+  /* datalist：已有授权用户 + 协议端好友，均可见可选 */
   const gr = META.grants || { global: {}, groups: {} };
-  const groupsHtml = Object.entries(gr.groups).map(([k, v]) =>
-    `<details class="grp"><summary><code>${esc(k)}</code> (${Object.keys(v).length} 人)</summary>
-     <div style="padding:4px 0 4px 12px">${fmtGrants(v)}</div></details>`).join("")
-    || '<span class="muted">无群组授权</span>';
+  const seen = new Set();
+  const opts = [];
+  const push = (uid, label) => {
+    if (!uid || seen.has(uid)) return;
+    seen.add(uid);
+    opts.push(`<option value="${esc(uid)}">${esc(label || uid)}</option>`);
+  };
+  Object.keys(gr.global).forEach(uid => push(uid, uid));
+  Object.values(gr.groups).forEach(d => Object.keys(d).forEach(uid => push(uid, uid)));
+  (USERS?.users || []).forEach(u => push(u.user_id, `${u.name}（${u.user_id}）`));
+  $("userDatalist").innerHTML = opts.join("");
+
+  /* 受控项勾选框 */
+  $("grantItemsBox").innerHTML = (META.grant_items || []).map(item =>
+    `<label class="boolrow"><input type="checkbox" class="grant-item" value="${esc(item)}"> ${esc(item)}</label>`
+  ).join("");
+
+  /* 范围下拉：全局 + 已知群 */
+  const scope = $("grantScope");
+  const cur = scope.value;
+  scope.innerHTML = '<option value="">全局（跨群生效）</option>' + (GROUPS?.groups || [])
+    .map(g => `<option value="${esc(g.group_key)}">${esc(g.name || g.group_id)}（${esc(g.group_key)}）</option>`)
+    .join("");
+  if ([...scope.options].some(o => o.value === cur)) scope.value = cur;
+}
+
+function grantScopeLabel(key) {
+  if (!key) return "全局";
+  const g = (GROUPS?.groups || []).find(x => x.group_key === key);
+  return g ? `${g.name || g.group_id}` : key;
+}
+
+function renderGrants() {
+  renderGrantForm();
+  const gr = META.grants || { global: {}, groups: {} };
+  const revokeBtn = (uid, scope) =>
+    `<button class="grant-revoke" data-uid="${esc(uid)}" data-scope="${esc(scope || "")}">撤销</button>`;
+  const globalHtml = Object.entries(gr.global).map(([uid, items]) =>
+    `<tr><td>全局</td><td>${esc(uid)}</td><td>${items.length ? esc(items.join("、")) : "全部受控项"}</td>
+     <td>${revokeBtn(uid, "")}</td></tr>`).join("");
+  const groupHtml = Object.entries(gr.groups).flatMap(([key, d]) =>
+    Object.entries(d).map(([uid, items]) =>
+      `<tr><td>${esc(grantScopeLabel(key))}<br><code class="muted small">${esc(key)}</code></td>
+       <td>${esc(uid)}</td><td>${items.length ? esc(items.join("、")) : "全部受控项"}</td>
+       <td>${revokeBtn(uid, key)}</td></tr>`)).join("");
+  const body = globalHtml + groupHtml ||
+    '<tr><td colspan="4" class="muted">暂无授权（聊天命令 par授权 与本页均可添加）</td></tr>';
   $("grantList").innerHTML =
-    `<b>全局</b><div style="padding:4px 0">${fmtGrants(gr.global)}</div><b>群组</b>${groupsHtml}`;
+    `<table><tr><th>范围</th><th>用户</th><th>受控项</th><th></th></tr>${body}</table>`;
+  document.querySelectorAll(".grant-revoke").forEach(b =>
+    b.addEventListener("click", () => revokeGrants(b.dataset.uid, b.dataset.scope || null, null)));
+}
+
+function grantFormValues() {
+  const uid = $("grantUser").value.trim();
+  const items = [...document.querySelectorAll(".grant-item:checked")].map(c => c.value);
+  const scope = $("grantScope").value;
+  return { uid, items, group_key: scope || null };
+}
+
+$("btnGrant").onclick = async () => {
+  const { uid, items, group_key } = grantFormValues();
+  if (!uid) { toast("请填用户 ID", true); return; }
+  try {
+    const resp = await api("grants", "PUT", { user_id: uid, items, group_key });
+    await reloadMeta();
+    const scope = group_key ? grantScopeLabel(group_key) : "全局";
+    const what = items.length ? items.join("、") : "全部受控项";
+    const hint = resp.blacklisted ? "（注意：该用户在黑名单，授权暂不生效）" : "";
+    toast(`已授权 ${uid}（${scope}：${what}）${hint}`);
+  } catch (e) { toast(e.message, true); }
+};
+$("btnRevoke").onclick = async () => {
+  const { uid, items, group_key } = grantFormValues();
+  if (!uid) { toast("请填用户 ID", true); return; }
+  try {
+    await api("grants", "DELETE", { user_id: uid, items: items.length ? items : null, group_key });
+    await reloadMeta();
+    toast(`已撤销 ${uid} 的授权`);
+  } catch (e) { toast(e.message, true); }
+};
+async function revokeGrants(uid, group_key, items) {
+  const scope = group_key ? grantScopeLabel(group_key) : "全局";
+  if (!confirm(`撤销 ${uid} 在「${scope}」的授权？`)) return;
+  try {
+    await api("grants", "DELETE", { user_id: uid, items, group_key });
+    await reloadMeta();
+    toast(`已撤销 ${uid} 的授权（${scope}）`);
+  } catch (e) { toast(e.message, true); }
 }
 
 /* ── 启动 ─────────────────────────────────────────────── */

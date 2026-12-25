@@ -41,6 +41,7 @@ async def admin_env(tmp_path, monkeypatch):
     monkeypatch.setattr(slides_mod, "_LEGACY_GROUPS", set())
     monkeypatch.setattr(slides_mod, "save_legacy_groups", lambda: None)
     monkeypatch.setattr(groups_mod, "_cache", None)  # 群列表 TTL 缓存逐用例清空
+    monkeypatch.setattr(groups_mod, "_users_cache", None)  # 用户列表 TTL 缓存同上
     monkeypatch.setattr(auth, "_BLACKLIST", set())
     monkeypatch.setattr(auth, "_save_blacklist", lambda: None)
     monkeypatch.setattr(auth, "_GRANTS", {"global": {}, "groups": {}})
@@ -668,3 +669,142 @@ async def test_blacklist_add_remove_and_conflict(client, monkeypatch):
     r = await client.put("/parser/admin/api/blacklist", headers=AUTH, json={"user_id": "12345", "action": "remove"})
     assert r.status_code == 200
     assert r.json()["blacklist"] == []
+
+
+# ── 用户列表 / 授权写入 / 群定制删除 ────────────────────────────────
+
+
+class _FakeUser:
+    def __init__(self, id: str, name: str | None, nick: str | None = None):
+        self.id = id
+        self.name = name
+        self.nick = nick
+
+
+class _FakeUserInterface:
+    def __init__(self, users: list[_FakeUser]):
+        self._users = users
+
+    def basic_info(self) -> dict[str, Any]:
+        return {"self_id": "10000", "adapter": "onebot11", "scope": _FakeScope.qq_client}
+
+    async def get_users(self) -> list[_FakeUser]:
+        return self._users
+
+
+async def test_users_endpoint_dedup_and_exclusion(client, monkeypatch):
+    """好友列表实时采集：bot 自身排除、跨 bot 去重合并、单 bot 错误隔离。"""
+    import nonebot as nb
+    import nonebot_plugin_uninfo as uninfo
+
+    class _Bot2(_FakeBot):
+        def __init__(self):
+            super().__init__("20000")
+
+    users1 = [_FakeUser("111", "张三"), _FakeUser("10000", "bot自己")]
+    monkeypatch.setattr(nb, "get_bots", lambda: {"10000": _FakeBot("10000"), "20000": _Bot2()})
+    interfaces = {"10000": _FakeUserInterface(users1)}
+    monkeypatch.setattr(
+        uninfo, "get_interface", lambda bot: interfaces.get(bot.self_id)
+    )  # bot 20000 无 interface → 错误隔离
+
+    r = await client.get("/parser/admin/api/users", headers=AUTH)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["bots"][0]["error"] is None
+    assert body["bots"][0]["users"] == 1
+    assert body["bots"][1]["error"] is not None
+    assert body["users"] == [{"user_id": "111", "name": "张三", "bots": ["10000"]}]
+
+
+async def test_users_endpoint_protocol_error_isolated(client, monkeypatch):
+    """协议端异常（超时/网络）的 bot 保留错误行，不静默消失。"""
+    import nonebot as nb
+    import nonebot_plugin_uninfo as uninfo
+
+    class _BoomInterface(_FakeUserInterface):
+        async def get_users(self):
+            raise RuntimeError("napcat exploded")
+
+    monkeypatch.setattr(nb, "get_bots", lambda: {"10000": _FakeBot("10000")})
+    monkeypatch.setattr(uninfo, "get_interface", lambda bot: _BoomInterface([]))
+
+    r = await client.get("/parser/admin/api/users", headers=AUTH)
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["bots"]) == 1
+    assert body["bots"][0]["error"] == "用户列表查询失败(协议端异常)"
+    assert body["users"] == []
+
+
+async def test_grants_write_roundtrip(client, monkeypatch):
+    """页面授权写路径：语义键/命令名归一、群组授权、409 重复、撤销语义。"""
+    r = await client.put(
+        "/parser/admin/api/grants", headers=AUTH, json={"user_id": "222", "items": ["强制解析", "parqq登录"]}
+    )
+    assert r.status_code == 200
+    assert r.json()["grants"]["global"]["222"] == ["强制解析", "qq登录"]
+
+    r = await client.put(
+        "/parser/admin/api/grants", headers=AUTH, json={"user_id": "222", "items": [], "group_key": "QQClient_42"}
+    )
+    assert r.status_code == 200
+    assert r.json()["grants"]["groups"]["QQClient_42"]["222"] == []
+
+    # 重复授权 → 409
+    r = await client.put(
+        "/parser/admin/api/grants", headers=AUTH, json={"user_id": "222", "items": ["强制解析", "qq登录"]}
+    )
+    assert r.status_code == 409
+
+    # 群组撤销：当前为「全部授权」（空列表），指定 items 也会整条撤销
+    r = await client.request(
+        "DELETE",
+        "/parser/admin/api/grants",
+        headers=AUTH,
+        json={"user_id": "222", "items": ["强制解析"], "group_key": "QQClient_42"},
+    )
+    assert r.status_code == 200
+    assert "QQClient_42" not in r.json()["grants"]["groups"]
+
+    # 全局撤销
+    r = await client.request(
+        "DELETE", "/parser/admin/api/grants", headers=AUTH, json={"user_id": "222", "group_key": None}
+    )
+    assert r.status_code == 200
+    assert r.json()["grants"]["global"] == {}
+
+
+async def test_grants_validation_422(client):
+    for body, status in (
+        ({"user_id": "  ", "items": []}, 422),
+        ({"user_id": "222", "items": ["不存在的受控项"]}, 422),
+        ({"user_id": "222", "items": [], "group_key": "*"}, 422),
+        ({"user_id": "222", "items": [], "group_key": "a" * 200}, 422),
+    ):
+        r = await client.put("/parser/admin/api/grants", headers=AUTH, json=body)
+        assert r.status_code == status, body
+
+
+async def test_group_settings_delete(client, monkeypatch):
+    """删除群定制：离线残留群从列表消失，重复删除 409；不影响其它群。"""
+    import nonebot_plugin_parser.platform_switch as ps_mod
+    from nonebot_plugin_parser.douyin_slides_switch import (
+        legacy_group_keys,
+        is_slides_legacy_group,
+        set_slides_legacy_mode_for,
+    )
+
+    ps_mod._DISABLED_PLATFORMS_DICT["QQClient_999"] = {"nga", "douyin"}
+    ps_mod._DISABLED_PLATFORMS_DICT["QQClient_888"] = {"weibo"}
+    set_slides_legacy_mode_for("QQClient_999", True)
+
+    r = await client.request("DELETE", "/parser/admin/api/groups/QQClient_999", headers=AUTH)
+    assert r.status_code == 200
+    assert ps_mod._DISABLED_PLATFORMS_DICT.get("QQClient_999") is None
+    assert is_slides_legacy_group("QQClient_999") is False
+    assert "QQClient_999" not in legacy_group_keys()
+    assert ps_mod._DISABLED_PLATFORMS_DICT.get("QQClient_888") == {"weibo"}  # 其它群不受影响
+
+    r = await client.request("DELETE", "/parser/admin/api/groups/QQClient_999", headers=AUTH)
+    assert r.status_code == 409  # 无定制可删

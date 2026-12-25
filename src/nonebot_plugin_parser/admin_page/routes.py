@@ -168,6 +168,16 @@ def build_router() -> "APIRouter":
         user_id: str = Field(min_length=1, max_length=64)
         action: str = Field(pattern="^(add|remove)$")
 
+    class GrantsPayload(BaseModel):
+        user_id: str = Field(min_length=1, max_length=64)
+        items: list[str] = Field(default_factory=list, description="受控项语义键（空=全部授权）")
+        group_key: str | None = Field(default=None, description="null=全局授权，否则群组授权")
+
+    class GrantsRevokePayload(BaseModel):
+        user_id: str = Field(min_length=1, max_length=64)
+        items: list[str] | None = Field(default=None, description="null=撤销全部授权")
+        group_key: str | None = None
+
     class OverrideRemovePayload(BaseModel):
         keys: list[str] = Field(min_length=1)
 
@@ -281,6 +291,7 @@ def build_router() -> "APIRouter":
             },
             "blacklist": auth.get_blacklist(),
             "grants": auth.list_all_grants(),
+            "grant_items": sorted(auth.DELEGABLE_ITEMS),
         }
 
     @router.get("/api/groups")
@@ -416,5 +427,102 @@ def build_router() -> "APIRouter":
             raise HTTPException(409, detail="状态未变化（已在/不在黑名单）")
         logger.info(f"admin_page: 黑名单 {payload.action} user={user_id} ip={_client_ip(request)}")
         return {"ok": True, "blacklist": auth.get_blacklist()}
+
+    @router.get("/api/users")
+    async def get_users(
+        request: Request,
+        response: Response,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+    ) -> dict[str, Any]:
+        """实时用户列表（好友），授权设置的用户选择器数据源。"""
+        _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
+        return await groups.collect_users()
+
+    def _resolve_grant_items(items: list[str]) -> list[str]:
+        """受控项归一（语义键/命令名/别名均接受），未识别项 422。"""
+        out: list[str] = []
+        for raw in items:
+            resolved = auth.resolve_item(raw)
+            if resolved is None:
+                raise HTTPException(422, detail=f"未识别的受控项: {raw}（可用: {', '.join(auth.DELEGABLE_ITEMS)}）")
+            if resolved not in out:
+                out.append(resolved)
+        return out
+
+    def _grant_scope(payload_group_key: str | None) -> str | None:
+        if payload_group_key is None:
+            return None
+        return _validate_group_key(payload_group_key)
+
+    @router.put("/api/grants")
+    async def put_grants(
+        request: Request,
+        response: Response,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+    ) -> dict[str, Any]:
+        """授权用户受控项（items 空 = 全部；group_key null = 全局）。"""
+        _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
+        payload: GrantsPayload = _parse_payload(GrantsPayload, await _read_json_body(request))
+        user_id = payload.user_id.strip()
+        if not user_id:
+            raise HTTPException(422, detail="user_id 不能为空（纯空白）")
+        items = _resolve_grant_items(payload.items)
+        group_key = _grant_scope(payload.group_key)
+        if not auth.grant(user_id, items, group_key):
+            raise HTTPException(409, detail="授权未变化（已是该配置）")
+        scope = "全局" if group_key is None else group_key
+        logger.info(f"admin_page: 授权 user={user_id} items={items or '全部'} scope={scope} ip={_client_ip(request)}")
+        # 黑名单用户授权可写但判定层不生效（黑名单优先），带标记防管理员困惑
+        return {"ok": True, "grants": auth.list_all_grants(), "blacklisted": auth.is_blacklisted(user_id)}
+
+    @router.delete("/api/grants")
+    async def delete_grants(
+        request: Request,
+        response: Response,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+    ) -> dict[str, Any]:
+        """撤销授权（items null = 撤销该用户全部；指定列表 = 只移除这些项）。"""
+        _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
+        payload: GrantsRevokePayload = _parse_payload(GrantsRevokePayload, await _read_json_body(request))
+        user_id = payload.user_id.strip()
+        if not user_id:
+            raise HTTPException(422, detail="user_id 不能为空（纯空白）")
+        items = None if payload.items is None else _resolve_grant_items(payload.items)
+        group_key = _grant_scope(payload.group_key)
+        if not auth.revoke(user_id, items, group_key):
+            raise HTTPException(409, detail="无可撤销的授权（该用户在此范围没有授权记录）")
+        scope = "全局" if group_key is None else group_key
+        logger.info(
+            f"admin_page: 撤销授权 user={user_id} items={items if items is None else (items or '全部')}"
+            f" scope={scope} ip={_client_ip(request)}"
+        )
+        return {"ok": True, "grants": auth.list_all_grants()}
+
+    @router.delete("/api/groups/{group_key}")
+    async def delete_group_settings(
+        group_key: str,
+        request: Request,
+        response: Response,
+        authorization: str | None = Header(None),
+        x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+    ) -> dict[str, Any]:
+        """删除群聊全部定制（平台开关 + 抖音图文模式）：离线残留群从列表消失，
+        在线群恢复默认全开。不触碰协议端（不会退群）。"""
+        _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
+        _validate_group_key(group_key)
+        changed_disable = set_group_disabled_platforms(group_key, set())
+        changed_slides = set_slides_legacy_mode_for(group_key, False)
+        if not (changed_disable or changed_slides):
+            raise HTTPException(409, detail="该群没有可删除的定制")
+        groups.invalidate_cache()
+        logger.info(f"admin_page: 删除群定制 group={group_key} ip={_client_ip(request)}")
+        return {"ok": True}
 
     return router

@@ -51,7 +51,10 @@ def isolated_auth(auth_mod, monkeypatch, tmp_path):
     monkeypatch.setattr(auth, "_GRANTS", {"global": {}, "groups": {}})
     monkeypatch.setattr(auth, "_BLACKLIST", set())
     # 固定超管集合为 {"100"}, 不依赖 .env.test 是否配置 SUPERUSERS
-    monkeypatch.setattr(auth, "_SUPERUSERS", {"100"})
+    # (_is_super 动态读 gconfig, 不再有导入期快照 _SUPERUSERS)
+    from nonebot_plugin_parser.config import gconfig
+
+    monkeypatch.setattr(gconfig, "superusers", {"100"})
     (tmp_path / "user_grants.json").write_text(json.dumps({"global": {}, "groups": {}}))
     (tmp_path / "user_blacklist.json").write_text(json.dumps([]))
     return auth, get_group_key

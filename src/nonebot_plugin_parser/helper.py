@@ -34,10 +34,14 @@ FORWARD_NODE_BATCH_SIZE = 10
 """
 
 EMOJI_MAP = {
-    "fail": ("10060", "❌"),
-    "resolving": ("424", "👀"),
-    "done": ("144", "🎉"),
+    "fail": "❌",
+    "resolving": "👀",
+    "done": "🎉",
 }
+"""非 QQ 适配器的表情回应 unicode 回退。
+
+QQ/OneBot 路径的图标由 ``parser_reaction_emojis`` 配置（管理页可视化选择，
+QQ 小表情 id 或 unicode 码点十进制串），不再走本表。"""
 
 
 class UniHelper:
@@ -174,9 +178,10 @@ class UniHelper:
         target = uniseg.get_target(event)
 
         if target.adapter in (SupportAdapter.onebot11, SupportAdapter.qq):
-            emoji = EMOJI_MAP[status][0]
+            # QQ 小表情/码点 id 来自配置（管理页「表情回应」卡片）；EMOJI_MAP 仅管 unicode 回退
+            emoji = pconfig.reaction_emojis.get(status) or EMOJI_MAP[status]
         else:
-            emoji = EMOJI_MAP[status][1]
+            emoji = EMOJI_MAP[status]
 
         try:
             await uniseg.message_reaction(emoji, message_id=message_id)

@@ -32,6 +32,12 @@ from ..platform_switch import (
 from ..platform_switch import (
     save_disabled_platforms as save_disabled_platforms,
 )
+from ..platform_switch import (
+    global_disabled_platforms as global_disabled_platforms,
+)
+from ..platform_switch import (
+    combined_disabled_platforms as combined_disabled_platforms,
+)
 from ..douyin_slides_switch import set_slides_legacy_mode
 
 PARSER_CONTROL_PERMISSION = SUPERUSER | OWNER() | ADMIN()
@@ -122,7 +128,7 @@ def is_enabled(message: UniMsg, session: Session = UniSession()) -> bool:
         return True
 
     group_key = get_group_key(session)
-    disabled_platforms = _DISABLED_PLATFORMS_DICT.get(group_key, set())
+    disabled_platforms = combined_disabled_platforms(group_key)
     return not _ALL_PLATFORMS.issubset(disabled_platforms)
 
 
@@ -211,6 +217,12 @@ async def enable_parser(matcher: Matcher, session: Session = UniSession(), args:
             if not _DISABLED_PLATFORMS_DICT[group_key]:
                 del _DISABLED_PLATFORMS_DICT[group_key]
             save_disabled_platforms()
+            # 本群定制只改本群集合；平台若被管理页全局关闭，消息链路仍不解析，
+            # 不能谎报"已开启"（管理页是全局开关的唯一入口，本命令无权放开）
+            if standard_name in global_disabled_platforms():
+                await matcher.finish(
+                    f"{platform_name} 的本群定制已开启, 但该平台已被全局关闭(管理页设置); 全局开关恢复后本群生效"
+                )
             await matcher.finish(f"{platform_name} 解析已开启")
         else:
             # 启用所有平台
@@ -273,19 +285,24 @@ async def parser_status(matcher: Matcher, session: Session = UniSession()):
     if session.scene.is_private:
         await matcher.finish("私聊模式下解析已全局开启")
 
-    disabled_platforms = _DISABLED_PLATFORMS_DICT.get(group_key, set())
+    disabled_platforms = combined_disabled_platforms(group_key)
+    global_disabled = global_disabled_platforms()
 
     if not disabled_platforms:
         await matcher.finish("当前群组解析已全局开启")
 
     # 获取所有可用平台
     enabled_platforms = _ALL_PLATFORMS - disabled_platforms
+    tip = (
+        f"\n(其中 {', '.join(sorted(global_disabled))} 为全局关闭, 见管理页)"
+        if global_disabled & disabled_platforms
+        else ""
+    )
 
     if enabled_platforms:
         enabled_list = ", ".join(sorted(enabled_platforms))
-        await matcher.finish(f"当前已开启的平台: {enabled_list}")
-    else:
-        await matcher.finish("当前群组解析已关闭")
+        await matcher.finish(f"当前已开启的平台: {enabled_list}{tip}")
+    await matcher.finish(f"当前群组解析已关闭{tip}")
 
 
 # 抖音图文逐项发送模式的群级开关: 开启=图片合并转发 + 纯静态图文补发 BGM 音频

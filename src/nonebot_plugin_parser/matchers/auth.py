@@ -123,12 +123,13 @@ def register_command_item(command: str, item: str) -> None:
     COMMAND_TO_ITEM[command] = item
 
 
-# ── SUPERUSER 集合(判定时直接放行)──────────────────────────
-_SUPERUSERS: set[str] = set(gconfig.superusers)
+# ── SUPERUSER 判定(判定时直接放行)──────────────────────────
+# 每次动态读 gconfig：不做导入期快照，运行时 superusers 变更（罕见）也能生效，
+# 且与 admin_page/routes 的拉黑防护共用同一数据源，避免两处判定口径漂移。
 
 
 def _is_super(user_id: str) -> bool:
-    return user_id in _SUPERUSERS
+    return user_id in set(gconfig.superusers)
 
 
 # ── 群组键:复用 platform_switch 的 get_group_key(别名 _get_group_key)──
@@ -285,6 +286,20 @@ def list_grants(group_key: str | None = None) -> dict[str, list[str]]:
     else:
         src = _GRANTS["groups"].get(group_key, {})
     return {uid: list(v) for uid, v in src.items()}
+
+
+def list_all_grants() -> dict[str, Any]:
+    """返回全部授权的只读快照：``{"global": {...}, "groups": {group_key: {...}}}``。
+
+    Web 管理页展示用；条目均为副本, 改动不会写回。
+    global 与 groups 两键的值形不同构（dict[str, list[str]] vs dict[str, dict]），
+    故返回类型标 ``dict[str, Any]`` 而非强行抹平。
+    """
+    groups: dict[str, dict[str, list[str]]] = {}
+    for gk in _GRANTS["groups"]:
+        key = str(gk)
+        groups[key] = list_grants(key)
+    return {"global": list_grants(None), "groups": groups}
 
 
 # ════════════════════════════════════════════════════════════

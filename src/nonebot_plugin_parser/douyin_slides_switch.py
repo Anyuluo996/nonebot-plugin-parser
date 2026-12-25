@@ -60,6 +60,11 @@ def is_slides_legacy_group(group_key: str) -> bool:
     return group_key in _LEGACY_GROUPS
 
 
+def legacy_group_keys() -> list[str]:
+    """开启了逐项发送模式的全部群键，升序（管理页合并离线群列表用）。"""
+    return sorted(_LEGACY_GROUPS)
+
+
 def is_slides_legacy_mode(session: Session) -> bool:
     """判断当前会话是否开启了抖音图文逐项发送模式（私聊恒为合成模式）"""
     if session.scene.is_private:
@@ -69,7 +74,15 @@ def is_slides_legacy_mode(session: Session) -> bool:
 
 def set_slides_legacy_mode(session: Session, enabled: bool) -> bool:
     """设置当前群的抖音图文逐项发送模式，返回状态是否发生变化"""
-    group_key = get_group_key(session)
+    return set_slides_legacy_mode_for(get_group_key(session), enabled)
+
+
+def set_slides_legacy_mode_for(group_key: str, enabled: bool) -> bool:
+    """按群键直设逐项发送模式，返回状态是否变化。
+
+    与 :func:`set_slides_legacy_mode` 的差异仅在群键来源：命令路径拿得到
+    Session，Web 管理页只有群键（实时群列表给出的 group_key），故提供本变体。
+    """
     if enabled == (group_key in _LEGACY_GROUPS):
         return False
     if enabled:

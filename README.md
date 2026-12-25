@@ -409,6 +409,10 @@ parser_append_url=False
 # [可选] 解析状态表情回应（resolving/done/fail）开关，默认 true
 # 纯装饰功能（解析时给消息加表情回应），不需要可设为 false 关闭
 parser_reaction_enabled=true
+# [可选] 表情回应图标（QQ/OneBot 路径），JSON：解析中/完成/失败三种状态的表情 id
+# id 为 QQ 经典小表情编号或 unicode emoji 码点十进制（NapCat 支持，如 128064=👀、127881=🎉）
+# 缺键/非数字值回落默认；其它适配器始终用 unicode 回退；管理页可可视化选择
+parser_reaction_emojis='{"resolving": "424", "done": "144", "fail": "10060"}'
 
 # [可选] Telegram 解析所用 tdl 二进制路径，默认走 PATH 查找
 # 部署前需安装 tdl 并执行 `tdl login` 登录 Telegram 账号
@@ -505,6 +509,18 @@ parser_rcache_skip_keywords=["live.bili", "live.douyin", "webcast.amemv"]
 # [可选] 同链接并发请求合并（默认开）：同一 (链接, 会话画像) 已有请求在解析时，
 # 后到者等待其完成后按缓存命中处理，不再各自回源请求上游。置 false 恢复并行解析
 parser_parse_coalesce=True
+
+# [可选] Web 管理页（浏览器管理所有群的解析开关/运行时配置/黑名单，实时读取群列表）
+# 访问 http://<host>:<port>/parser/admin；需安装 extras: uv add "nonebot-plugin-parser[api]"
+# 三项齐备才注册路由（enabled + token + fastapi driver），缺任一仅 log 不报错
+# 注意：全局平台开关持久化在 data_dir/disabled_platforms.json 的 "*" 键——若丢失管理页
+# 访问能力且全局关停了解析，删除该文件的 "*" 键并重启即恢复全部群聊解析
+parser_admin_page_enabled=false
+# 管理页访问令牌（建议 openssl rand -hex 32 生成），独立于 parser_api_token：
+# 管理页权限面远大于解析 API，不共享 token。请仅经内网/Tailscale 访问，勿暴露公网
+# 部署约束：如经反向代理访问，代理必须覆写 X-Forwarded-For（否则鉴权失败限流可被
+# 伪造 XFF 绕过/全部管理员共享一个限流桶）
+parser_admin_page_token=""
 ```
 
 </details>

@@ -36,6 +36,11 @@ os.environ.setdefault("PARSER_API_ENABLED", "true")
 os.environ.setdefault("PARSER_API_TOKEN", "startup-smoke-token-0123456789abcdef")
 os.environ.setdefault("PARSER_API_BASE_URL", "http://startup-smoke.test")
 
+# 管理页同理: 会话 lifespan 即跑一遍管理页注册链(启用条件检查/include_router),
+# 注册链回归在会话 setup 阶段当场炸出。独立 token, 不与 API 共享(见 routes.py)。
+os.environ.setdefault("PARSER_ADMIN_PAGE_ENABLED", "true")
+os.environ.setdefault("PARSER_ADMIN_PAGE_TOKEN", "startup-smoke-admin-token-0123456789abcdef")
+
 
 def pytest_collection_modifyitems(items: list[pytest.Item]):
     pytest_asyncio_tests = (item for item in items if is_async_test(item))

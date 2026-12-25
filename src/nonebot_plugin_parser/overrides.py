@@ -68,10 +68,11 @@ OVERRIDE_ALLOWLIST: dict[str, str] = {
     # ── 文本 ──
     "parser_force_prefix": "string",
     "parser_tdl_ns": "string",
-    # ── 枚举 / 列表 ──
+    # ── 枚举 / 列表 / 映射 ──
     "parser_bili_video_quality": "enum",
     "parser_bili_video_codes": "list",
     "parser_rcache_skip_keywords": "list",
+    "parser_reaction_emojis": "dict",
 }
 
 _ENUM_OPTION_PROVIDERS: dict[str, Callable[[], list[str]]] = {
@@ -141,19 +142,34 @@ def _coerce_in(key: str, value: Any) -> Any:
         return value
     if key == "parser_bili_video_codes":
         items = value if isinstance(value, list) else str(value).split(",")
-        out = []
+        members: list[Any] = []
         for item in items:
             if isinstance(item, str):
                 member = _enum_by_name(key, item) or _codes_by_short_name(item)
                 if member is None:
                     raise ValueError(f"parser_bili_video_codes 无效编码: {item}")
-                out.append(member)
+                members.append(member)
             else:
-                out.append(item)
-        return out
+                members.append(item)
+        return members
     if key == "parser_rcache_skip_keywords":
         items = value if isinstance(value, list) else str(value).split(",")
         return [s.strip() for s in items if str(s).strip()]
+    if key == "parser_reaction_emojis":
+        # 交互路径从严：非数字 id 直接 422（.env 路径的容错归一在 config validator）
+        if isinstance(value, str):
+            value = json.loads(value)  # JSONDecodeError 是 ValueError 子类 → 422
+        if not isinstance(value, dict):
+            raise ValueError("parser_reaction_emojis 需要 {状态: 表情id} 的 dict 形态")
+        normalized: dict[str, str] = {}
+        for status in ("fail", "resolving", "done"):
+            if status not in value:
+                continue  # 缺键由 pydantic validator 回落默认
+            raw = str(value[status]).strip()
+            if not raw.isdigit():
+                raise ValueError(f"parser_reaction_emojis.{status} 必须是数字表情 id（收到 {raw!r}）")
+            normalized[status] = raw
+        return normalized
     if key == "parser_force_prefix":
         return str(value).strip()
     if key == "parser_tdl_ns":
@@ -165,6 +181,8 @@ def _json_safe(value: Any) -> Any:
     """落盘/出 API 的 JSON 安全形态：枚举成员 → 成员名（与 _coerce_in 逆变换）。"""
     if hasattr(value, "name") and hasattr(type(value), "__members__"):
         return str(value.name)
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_json_safe(v) for v in value]
     if isinstance(value, tuple):

@@ -232,6 +232,40 @@ class Config(BaseModel):
     """是否在解析结果中附加原始URL"""
     parser_reaction_enabled: bool = True
     """解析状态表情回应（resolving/done/fail）开关，纯装饰，不需要可关闭"""
+    parser_reaction_emojis: dict[str, str] = Field(
+        default_factory=lambda: {"fail": "10060", "resolving": "424", "done": "144"}
+    )
+    """解析状态表情回应的图标（QQ/OneBot 路径），按状态取值。
+
+    值为「表情 id 字符串」：QQ 经典小表情 id（如 ``424``/``144``/``10060``）或
+    unicode emoji 码点十进制（NapCat 支持，如 ``128064``=👀、``127881``=🎉、
+    ``10060``=❌）。键固定 ``resolving``/``done``/``fail`` 三种，缺键/非数字
+    值回落默认。其它适配器不受此项影响，始终用 unicode 回退（👀/🎉/❌）。
+    管理页「表情回应」卡片可视化选择；聊天命令无此入口。
+    """
+
+    @field_validator("parser_reaction_emojis", mode="before")
+    @classmethod
+    def _coerce_reaction_emojis(cls, v: object) -> object:
+        """.env 管线可能给 JSON 字符串形态；归一化到固定三键 + 纯数字 id，
+        缺键/坏值逐键回落默认（容错读口径，不让坏配置炸启动）。"""
+        import json as _json
+
+        defaults = {"fail": "10060", "resolving": "424", "done": "144"}
+        if isinstance(v, str):
+            try:
+                v = _json.loads(v)
+            except ValueError:
+                logger.warning("parser_reaction_emojis 不是合法 JSON，按默认表情处理")
+                return defaults
+        if not isinstance(v, dict):
+            return defaults
+        out: dict[str, str] = {}
+        for key in ("fail", "resolving", "done"):
+            raw = str(v.get(key, "")).strip()
+            out[key] = raw if raw.isdigit() else defaults[key]
+        return out
+
     parser_disabled_platforms: list[PlatformEnum] = Field(default_factory=list)
     """禁止的解析器"""
     parser_bili_video_codes: list[VideoCodecs] = Field(
@@ -641,6 +675,11 @@ class Config(BaseModel):
     def reaction_enabled(self) -> bool:
         """解析状态表情回应开关"""
         return self.parser_reaction_enabled
+
+    @property
+    def reaction_emojis(self) -> dict[str, str]:
+        """解析状态表情回应图标（QQ/OneBot 路径），固定三键、纯数字 id"""
+        return dict(self.parser_reaction_emojis)
 
     @property
     def custom_font(self) -> Path | None:

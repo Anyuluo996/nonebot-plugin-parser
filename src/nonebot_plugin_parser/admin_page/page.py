@@ -5,7 +5,7 @@
 作为 Python 字符串内嵌而非独立静态文件——打包面保持纯 .py，部署零额外产物。
 """
 
-PAGE_HTML = """<!DOCTYPE html>
+PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -105,6 +105,13 @@ code { background:#12141a; border-radius:4px; padding:1px 5px; font-size:12px; }
     </div>
 
     <div class="card">
+      <h2>表情回应 <span class="badge">解析中 / 完成 / 失败 时贴在消息上的小表情（QQ/OneBot 生效）</span></h2>
+      <div class="section-tip">点选表情图标或直接填 id：QQ 经典小表情编号（如 424/144/10060）或 unicode
+        emoji 码点十进制（如 128064=👀、127881=🎉）。其它适配器始终用 unicode 回退，不受此项影响。</div>
+      <table id="reactionTable"></table>
+    </div>
+
+    <div class="card">
       <h2>群聊列表 <span class="badge">实时读取（点击「刷新」查询各协议端）</span>
         <button id="btnRefreshGroups" style="margin-left:auto">刷新</button></h2>
       <div id="botsLine" class="section-tip"></div>
@@ -199,7 +206,7 @@ async function connect() {
 }
 
 function renderAll() {
-  renderMeta(); renderGlobal(); renderConfig(); renderBlacklist(); renderGrants();
+  renderMeta(); renderGlobal(); renderConfig(); renderReaction(); renderBlacklist(); renderGrants();
 }
 
 /* ── meta ─────────────────────────────────────────────── */
@@ -283,6 +290,7 @@ function renderConfig() {
   const tb = $("cfgTable");
   tb.innerHTML = "<tr><th>配置</th><th>当前值</th><th>状态</th><th style='width:260px'>修改</th></tr>";
   for (const [key, info] of Object.entries(META.config)) {
+    if (info.type === "dict") continue;  // parser_reaction_emojis 走「表情回应」专用卡片
     const [label, hint] = CFG_LABELS[key] || [key];
     const tr = document.createElement("tr");
     let input = "";
@@ -342,8 +350,73 @@ async function resetCfg(key) {
 }
 async function reloadMeta() {
   META = await api("meta");
-  renderMeta(); renderGlobal(); renderConfig(); renderBlacklist(); renderGrants();
+  renderMeta(); renderGlobal(); renderConfig(); renderReaction(); renderBlacklist(); renderGrants();
   refreshGroupFlags();
+}
+
+/* ── 表情回应（parser_reaction_emojis 专用卡片） ───────── */
+const REACTION_STATUSES = [["resolving", "解析中"], ["done", "完成"], ["fail", "失败"]];
+/* 调色板：unicode emoji 图标，id = 码点十进制（NapCat set_msg_emoji_like 直接支持） */
+const REACTION_PALETTE = ["👀", "🎉", "❌", "👍", "🔥", "✅", "😂", "😮", "🥳", "🌹", "💯", "🤔",
+                          "😍", "😭", "🤡", "🙏"];
+/* 经典小表情 id → 展示图标（仅收录默认三件套等可确认对应关系的；其余显示原始 id） */
+const REACTION_CLASSIC_ICONS = { "424": "👀", "144": "🎉", "10060": "❌" };
+
+function reactionIcon(id) {
+  const n = Number(id);
+  if (REACTION_CLASSIC_ICONS[id]) return REACTION_CLASSIC_ICONS[id];
+  if (Number.isInteger(n) && n >= 128 && n <= 0x10ffff) {
+    try { return String.fromCodePoint(n); } catch { /* 非法码点回落 */ }
+  }
+  return "";
+}
+
+function renderReaction() {
+  const tb = $("reactionTable");
+  const emojis = META.config["parser_reaction_emojis"];
+  const cur = emojis && typeof emojis.value === "object" && emojis.value ? emojis.value : {};
+  tb.innerHTML = "<tr><th>状态</th><th>当前</th><th>选择（点击图标）或填 id</th><th></th></tr>";
+  for (const [status, label] of REACTION_STATUSES) {
+    const id = String(cur[status] ?? "");
+    const tr = document.createElement("tr");
+    const icon = reactionIcon(id);
+    const palette = REACTION_PALETTE.map(e => {
+      const pid = String(e.codePointAt(0));
+      return `<span class="chip" data-emoji="${e}" data-status="${status}"
+                style="font-size:17px" title="id ${pid}">${e}</span>`;
+    }).join("");
+    tr.innerHTML = `<td>${label}</td>
+      <td><span style="font-size:20px" id="re_icon_${status}">${icon || "?"}</span>
+          <br><code class="muted small" id="re_id_${status}">${esc(id)}</code></td>
+      <td><div style="display:flex;flex-wrap:wrap;gap:2px;align-items:center;">${palette}
+        <input type="text" id="re_input_${status}" style="width:90px" value="${esc(id)}" placeholder="表情 id">
+      </div></td>
+      <td class="row-actions"><button class="re-save" data-status="${status}">保存</button></td>`;
+    tr.querySelector(".re-save").addEventListener("click", () => saveReaction(status));
+    tr.querySelectorAll(".chip").forEach(chip => chip.addEventListener("click", () => {
+      $(`re_input_${status}`).value = chip.dataset.emoji.codePointAt(0);
+      previewReaction(status);
+    }));
+    tr.querySelector("input").addEventListener("input", () => previewReaction(status));
+    tb.appendChild(tr);
+  }
+}
+
+function previewReaction(status) {
+  const id = $(`re_input_${status}`).value.trim();
+  const icon = reactionIcon(id);
+  $(`re_icon_${status}`).textContent = icon || "?";
+  $(`re_id_${status}`).textContent = id;
+}
+
+async function saveReaction(status) {
+  const value = $(`re_input_${status}`).value.trim();
+  if (!/^\d+$/.test(value)) { toast("表情 id 必须是数字（QQ 小表情编号或 unicode 码点）", true); return; }
+  try {
+    await api("config", "PUT", { parser_reaction_emojis: { [status]: value } });
+    await reloadMeta();
+    toast(`${REACTION_STATUSES.find(s => s[0] === status)?.[1] || status} 表情已更新`);
+  } catch (e) { toast(e.message, true); }
 }
 
 /* ── 群列表 ───────────────────────────────────────────── */

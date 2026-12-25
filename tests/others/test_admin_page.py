@@ -507,6 +507,85 @@ async def test_config_number_keys_roundtrip(client, tmp_path, monkeypatch):
     assert pconfig.parser_api_task_ttl == 7200
 
 
+_REACTION_DEFAULTS = {"fail": "10060", "resolving": "424", "done": "144"}
+
+
+async def test_reaction_emojis_roundtrip(client, tmp_path, monkeypatch):
+    """表情回应 dict 键：部分更新保留其它状态、非数字 id 422、坏 JSON 422、落盘 JSON。"""
+    import json as _json
+
+    from nonebot_plugin_parser import overrides as overrides_mod
+    from nonebot_plugin_parser.config import pconfig
+
+    monkeypatch.setattr(pconfig, "parser_reaction_emojis", dict(_REACTION_DEFAULTS))
+    monkeypatch.setitem(overrides_mod._ENV_BASELINE, "parser_reaction_emojis", dict(_REACTION_DEFAULTS))
+
+    # 部分更新：只改 resolving，其它状态保留
+    r = await client.put(
+        "/parser/admin/api/config", headers=AUTH, json={"parser_reaction_emojis": {"resolving": "128064"}}
+    )
+    assert r.status_code == 200
+    emojis = pconfig.reaction_emojis
+    assert emojis == {"fail": "10060", "resolving": "128064", "done": "144"}
+
+    # meta 展示 dict 形态
+    meta = (await client.get("/parser/admin/api/meta", headers=AUTH)).json()
+    entry = meta["config"]["parser_reaction_emojis"]
+    assert entry["type"] == "dict"
+    assert entry["value"] == {"fail": "10060", "resolving": "128064", "done": "144"}
+
+    # 非数字 id → 422 且内存不变；坏 JSON 串 → 422
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_reaction_emojis": {"done": "🎉"}})
+    assert r.status_code == 422
+    assert pconfig.reaction_emojis["done"] == "144"
+    r = await client.put(
+        "/parser/admin/api/config",
+        headers={**AUTH, "Content-Type": "application/json"},
+        content=b'{"parser_reaction_emojis": "{bad json"}',
+    )
+    assert r.status_code == 422
+
+    # 落盘 JSON 安全（dict of str）
+    saved = _json.loads((tmp_path / "runtime_overrides.json").read_text(encoding="utf-8"))
+    assert saved["parser_reaction_emojis"]["resolving"] == "128064"
+
+    # 恢复默认：整条回落基线
+    r = await client.request(
+        "DELETE", "/parser/admin/api/config", headers=AUTH, json={"keys": ["parser_reaction_emojis"]}
+    )
+    assert r.status_code == 200
+    assert pconfig.reaction_emojis == _REACTION_DEFAULTS
+
+
+async def test_reaction_helper_uses_config(monkeypatch):
+    """消费点：QQ/OneBot 路径用配置的 id，其它适配器走 unicode 回退。"""
+    from types import SimpleNamespace
+
+    import nonebot_plugin_alconna.uniseg as uniseg_mod
+    from nonebot_plugin_alconna import SupportAdapter
+
+    from nonebot_plugin_parser.config import pconfig
+    from nonebot_plugin_parser.helper import EMOJI_MAP, UniHelper
+
+    captured: list[str] = []
+
+    async def _fake_reaction(emoji, message_id=None):
+        captured.append(emoji)
+
+    monkeypatch.setattr(pconfig, "parser_reaction_emojis", {"fail": "10060", "resolving": "128064", "done": "144"})
+    monkeypatch.setattr(uniseg_mod, "get_message_id", lambda event: "12345")
+    monkeypatch.setattr(uniseg_mod, "get_target", lambda event: SimpleNamespace(adapter=SupportAdapter.onebot11))
+    monkeypatch.setattr(uniseg_mod, "message_reaction", _fake_reaction)
+
+    event = object()
+    await UniHelper.message_reaction(event, "resolving")
+    assert captured[-1] == "128064"  # QQ 路径用配置的 id
+
+    monkeypatch.setattr(uniseg_mod, "get_target", lambda event: SimpleNamespace(adapter=SupportAdapter.telegram))
+    await UniHelper.message_reaction(event, "resolving")
+    assert captured[-1] == EMOJI_MAP["resolving"]  # 其它适配器走 unicode 回退
+
+
 # ── 黑名单 ──────────────────────────────────────────────────────────
 
 

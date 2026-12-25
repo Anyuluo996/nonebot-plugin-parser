@@ -409,6 +409,10 @@ parser_append_url=False
 # [可选] 解析状态表情回应（resolving/done/fail）开关，默认 true
 # 纯装饰功能（解析时给消息加表情回应），不需要可设为 false 关闭
 parser_reaction_enabled=true
+# [可选] 表情回应图标（QQ/OneBot 路径），JSON：解析中/完成/失败三种状态的表情 id
+# id 为 QQ 经典小表情编号或 unicode emoji 码点十进制（NapCat 支持，如 128064=👀、127881=🎉）
+# 缺键/非数字值回落默认；其它适配器始终用 unicode 回退；管理页可可视化选择
+parser_reaction_emojis='{"resolving": "424", "done": "144", "fail": "10060"}'
 
 # [可选] Telegram 解析所用 tdl 二进制路径，默认走 PATH 查找
 # 部署前需安装 tdl 并执行 `tdl login` 登录 Telegram 账号

@@ -123,12 +123,13 @@ def register_command_item(command: str, item: str) -> None:
     COMMAND_TO_ITEM[command] = item
 
 
-# ── SUPERUSER 集合(判定时直接放行)──────────────────────────
-_SUPERUSERS: set[str] = set(gconfig.superusers)
+# ── SUPERUSER 判定(判定时直接放行)──────────────────────────
+# 每次动态读 gconfig：不做导入期快照，运行时 superusers 变更（罕见）也能生效，
+# 且与 admin_page/routes 的拉黑防护共用同一数据源，避免两处判定口径漂移。
 
 
 def _is_super(user_id: str) -> bool:
-    return user_id in _SUPERUSERS
+    return user_id in set(gconfig.superusers)
 
 
 # ── 群组键:复用 platform_switch 的 get_group_key(别名 _get_group_key)──

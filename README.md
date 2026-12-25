@@ -513,9 +513,13 @@ parser_parse_coalesce=True
 # [可选] Web 管理页（浏览器管理所有群的解析开关/运行时配置/黑名单，实时读取群列表）
 # 访问 http://<host>:<port>/parser/admin；需安装 extras: uv add "nonebot-plugin-parser[api]"
 # 三项齐备才注册路由（enabled + token + fastapi driver），缺任一仅 log 不报错
+# 注意：全局平台开关持久化在 data_dir/disabled_platforms.json 的 "*" 键——若丢失管理页
+# 访问能力且全局关停了解析，删除该文件的 "*" 键并重启即恢复全部群聊解析
 parser_admin_page_enabled=false
 # 管理页访问令牌（建议 openssl rand -hex 32 生成），独立于 parser_api_token：
 # 管理页权限面远大于解析 API，不共享 token。请仅经内网/Tailscale 访问，勿暴露公网
+# 部署约束：如经反向代理访问，代理必须覆写 X-Forwarded-For（否则鉴权失败限流可被
+# 伪造 XFF 绕过/全部管理员共享一个限流桶）
 parser_admin_page_token=""
 ```
 

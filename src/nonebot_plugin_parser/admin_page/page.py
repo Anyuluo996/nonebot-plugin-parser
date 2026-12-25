@@ -1,8 +1,10 @@
 """管理页前端：单文件 HTML（无外部 CDN 依赖，内网/离线环境可直接打开）。
 
-只做一个静态壳 + 原生 JS：token 保存在 localStorage（也支持 ``?token=``
-预填），所有数据经 ``Authorization: Bearer`` 头取自本页 ``/api/*`` 端点。
-作为 Python 字符串内嵌而非独立静态文件——打包面保持纯 .py，部署零额外产物。
+只做一个静态壳 + 原生 JS：token 保存在 localStorage（不支持 ``?token=`` URL
+预填——query string 会落 uvicorn 访问日志），所有数据经 ``Authorization:
+Bearer`` 头取自本页 ``/api/*`` 端点。作为 Python 字符串内嵌而非独立静态文件
+——打包面保持纯 .py，部署零额外产物。PAGE_HTML 用原始字符串保留字面反斜杠，
+前端 JS 正则无需双写。
 """
 
 PAGE_HTML = r"""<!DOCTYPE html>
@@ -225,7 +227,7 @@ function renderGlobal() {
     const isOff = off.has(p.value);
     el.className = "chip" + (isOff ? " off" : "");
     el.title = p.has_parser ? "" : "（该平台暂无解析器实现）";
-    el.innerHTML = `<span class="dot"></span>${p.name}`;
+    el.innerHTML = `<span class="dot"></span>${esc(p.name)}`;
     el.onclick = async () => {
       try {
         await api("global", "PUT", { platform: p.value, enabled: isOff });
@@ -493,7 +495,7 @@ function openDlg(groupKey) {
     const isOff = disabled.has(p.value);
     const isGlobal = gOff.has(p.value);
     el.className = "chip" + (isOff ? " off" : "") + (isGlobal ? " global-off" : "");
-    el.innerHTML = `<span class="dot"></span>${p.name}${isGlobal ? " (全局)" : ""}`;
+    el.innerHTML = `<span class="dot"></span>${esc(p.name)}${isGlobal ? " (全局)" : ""}`;
     el.dataset.v = p.value;
     el.onclick = () => el.classList.toggle("off");
     $("dlgPlats").appendChild(el);

@@ -34,11 +34,13 @@ async def admin_env(tmp_path, monkeypatch):
     import nonebot_plugin_parser.platform_switch as ps_mod
     import nonebot_plugin_parser.douyin_slides_switch as slides_mod
     from nonebot_plugin_parser.matchers import auth
+    from nonebot_plugin_parser.admin_page import groups as groups_mod
 
     monkeypatch.setattr(ps_mod, "_DISABLED_PLATFORMS_DICT", {})
     monkeypatch.setattr(ps_mod, "save_disabled_platforms", lambda: None)
     monkeypatch.setattr(slides_mod, "_LEGACY_GROUPS", set())
     monkeypatch.setattr(slides_mod, "save_legacy_groups", lambda: None)
+    monkeypatch.setattr(groups_mod, "_cache", None)  # 群列表 TTL 缓存逐用例清空
     monkeypatch.setattr(auth, "_BLACKLIST", set())
     monkeypatch.setattr(auth, "_save_blacklist", lambda: None)
     monkeypatch.setattr(auth, "_GRANTS", {"global": {}, "groups": {}})
@@ -90,11 +92,71 @@ async def test_auth_rate_limited_429(client):
 
 
 async def test_admin_page_html_no_auth(client):
-    """静态壳不含数据也不鉴权，可直接取。"""
+    """静态壳不含数据也不鉴权，可直接取；frame/缓存防护头在位。"""
     r = await client.get("/parser/admin")
     assert r.status_code == 200
     assert "Parser 管理页" in r.text
     assert "no-store" in r.headers.get("cache-control", "")
+    assert r.headers.get("x-frame-options") == "DENY"
+    assert "frame-ancestors 'none'" in r.headers.get("content-security-policy", "")
+
+
+async def test_auth_precedes_body_parse(client):
+    """鉴权先于 body 解析：无 token 时即便 body 畸形/超大也必须 401，
+    不给未鉴权方任何免鉴权的解析/缓冲服务（前置认证 DoS 修复的钉子）。"""
+    r = await client.put(
+        "/parser/admin/api/config",
+        headers={"Content-Type": "application/json"},
+        content=b'{"broken json...' + b"A" * 4096,
+    )
+    assert r.status_code == 401
+
+
+async def test_body_size_limit_413(client):
+    """合法 token 但 body 超 64KB 上限 → 413，不进入处理逻辑。"""
+    r = await client.put(
+        "/parser/admin/api/config",
+        headers={**AUTH, "Content-Type": "application/json"},
+        content=b'{"parser_max_size": 50, "pad": "' + b"A" * 70000 + b'"}',
+    )
+    assert r.status_code == 413
+
+
+async def test_api_responses_no_store(client):
+    """数据端点响应必须 no-store（黑名单/授权/群列表不得进任何缓存层）。"""
+    for path in ("api/meta", "api/groups"):
+        r = await client.get(f"/parser/admin/{path}", headers=AUTH)
+        assert r.status_code == 200
+        assert r.headers.get("cache-control") == "no-store"
+
+
+async def test_blacklist_whitespace_user_id_422(client):
+    r = await client.put("/parser/admin/api/blacklist", headers=AUTH, json={"user_id": "   ", "action": "add"})
+    assert r.status_code == 422
+
+
+async def test_tdl_ns_charset_rejected(client, monkeypatch):
+    """tdl_ns 会进子进程 argv 与 Path 拼接：路径分隔符/前置 -/. 必须拒。"""
+    from nonebot_plugin_parser.config import pconfig
+
+    monkeypatch.setattr(pconfig, "parser_tdl_ns", "default")
+    for bad in ("../evil", "a/b", "a\\b", ".", "..", "-login"):
+        r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_tdl_ns": bad})
+        assert r.status_code == 422, bad
+    assert pconfig.parser_tdl_ns == "default"
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_tdl_ns": "tdl-main"})
+    assert r.status_code == 200
+    assert pconfig.parser_tdl_ns == "tdl-main"
+
+
+async def test_body_stream_cap_413(client):
+    """伪造小 Content-Length、实际大 body：流式累计兜底必须 413。"""
+    r = await client.put(
+        "/parser/admin/api/config",
+        headers={**AUTH, "Content-Type": "application/json", "Content-Length": "16"},
+        content=b'{"parser_max_size": 50, "pad": "' + b"A" * 70000 + b'"}',
+    )
+    assert r.status_code == 413
 
 
 # ── meta ────────────────────────────────────────────────────────────

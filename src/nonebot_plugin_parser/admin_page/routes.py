@@ -39,7 +39,17 @@ _GROUP_KEY_RE = re.compile(r"^[A-Za-z0-9_.\-:]{1,160}$")
 # 鉴权失败按 IP 滑窗限流（参数与 api/routes.py 一致：查桶先于比对 token）
 _RATE_LIMIT = 10
 _RATE_WINDOW = 60.0
+_BUCKET_HARD_CAP = 2048
+"""桶字典硬上限：反代透传/不覆写 XFF 时攻击者可伪造海量 IP 制造海量桶，
+超过上限后新来源直接按限流处理（fail-closed），防 O(n) prune 每请求放大。"""
 _rate_buckets: dict[str, list[float]] = defaultdict(list)
+
+
+def _client_ip(request: Any) -> str:
+    """客户端标识：request.client.host。FastAPI/uvicorn 默认不信任 X-Forwarded-For，
+    直连场景不可伪造；反代场景的钝化/轮换失效属部署约束（README 有部署要求），代码侧
+    以桶硬上限兜底。"""
+    return request.client.host if request.client else "unknown"
 
 
 def _prune_bucket(bucket: list[float], now: float) -> list[float]:
@@ -51,6 +61,8 @@ def _rate_limited(ip: str) -> bool:
     # 成功请求也会留空桶条目，公网/IPv6 扫描换 IP 时须防止无界增长
     if len(_rate_buckets) > 1024:
         prune_rate_buckets()
+    if len(_rate_buckets) > _BUCKET_HARD_CAP and ip not in _rate_buckets:
+        return True
     now = time.monotonic()
     bucket = _prune_bucket(_rate_buckets[ip], now)
     _rate_buckets[ip] = bucket
@@ -76,7 +88,13 @@ def _check_auth(request: Any, authorization: str | None, admin_token: str | None
     """
     from fastapi import HTTPException
 
-    ip = request.client.host if request.client else "unknown"
+    configured = pconfig.admin_page_token
+    if not configured:
+        # 未配置 token 时路由本不该注册（startup 已拦）；防未来逻辑改动后
+        # compare_digest(b"", b"") 空串匹配直接放行
+        raise HTTPException(503, detail="管理页 token 未配置")
+
+    ip = _client_ip(request)
     if _rate_limited(ip):
         raise HTTPException(429, detail="too many auth failures", headers={"Retry-After": "60"})
     token = ""
@@ -87,7 +105,7 @@ def _check_auth(request: Any, authorization: str | None, admin_token: str | None
     if not token:
         _rate_buckets[ip].append(time.monotonic())
         raise HTTPException(401)
-    if not hmac.compare_digest(token.encode(), pconfig.admin_page_token.encode()):
+    if not hmac.compare_digest(token.encode(), configured.encode()):
         _rate_buckets[ip].append(time.monotonic())
         logger.debug(f"admin_page 鉴权失败 ip={ip} token_len={len(token)}")
         raise HTTPException(403)
@@ -116,7 +134,7 @@ def _validate_platforms(platforms: list[str]) -> set[str]:
 
 def build_router() -> "APIRouter":
     """构建并返回管理页路由（仅在 fastapi 可用时由 admin_page/__init__.py 调用）。"""
-    from fastapi import Body, Header, Request, APIRouter, HTTPException
+    from fastapi import Header, Request, Response, APIRouter, HTTPException
     from pydantic import Field, BaseModel
     from fastapi.responses import HTMLResponse
 
@@ -172,22 +190,74 @@ def build_router() -> "APIRouter":
         """管理页静态壳：无数据、不鉴权（token 由页面 JS 持有、随数据端点提交）。
 
         CSP 是 XSS 的纵深（主修复是前端全量 esc 转义）：页面无任何外部资源，
-        ``connect-src 'self'`` 把"注入脚本外传 token"的通道也堵死——即便未来
-        出现转义遗漏，脚本也 fetch 不到外域。
+        ``connect-src 'self'`` 至少断掉注入脚本向**外域**回传的通道（同源重放
+        仍需 token 本身，不能据此放松转义纪律）；``frame-ancestors 'none'`` +
+        ``X-Frame-Options: DENY`` 阻断点击劫持——页面存有 token 时加载即自动
+        连接，可被 iframe 套娃诱导点击。
         """
         csp = (
             "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-            "connect-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'"
+            "connect-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; "
+            "frame-ancestors 'none'"
         )
-        return HTMLResponse(PAGE_HTML, headers={"Cache-Control": "no-store", "Content-Security-Policy": csp})
+        return HTMLResponse(
+            PAGE_HTML,
+            headers={"Cache-Control": "no-store", "Content-Security-Policy": csp, "X-Frame-Options": "DENY"},
+        )
+
+    async def _read_json_body(request: Any, limit: int = 65536) -> dict[str, Any]:
+        """鉴权后的 JSON body 读取：Content-Length 与流式累计双超限检查（413）。
+
+        FastAPI 对声明的 body 参数会在**进入 handler 之前**全量缓冲并解析请求体，
+        uvicorn/Starlette 均无默认大小上限——巨包可在鉴权前打满内存/事件循环
+        （前置认证 DoS）。故写端点一律只声明 Request，鉴权通过后再走本函数。
+        """
+        import json as _json
+
+        from fastapi import HTTPException
+
+        declared = request.headers.get("content-length")
+        # isascii 先行：非 ASCII 数字（如 "²"）isdigit 为 True 但 int() 抛 ValueError
+        if declared is not None and not (declared.isascii() and declared.isdigit()):
+            raise HTTPException(400, detail="非法 Content-Length")
+        if declared and int(declared) > limit:
+            raise HTTPException(413, detail="请求体过大")
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > limit:
+                raise HTTPException(413, detail="请求体过大")
+            chunks.append(chunk)
+        if not chunks:
+            raise HTTPException(422, detail="请求体为空")
+        try:
+            data = _json.loads(b"".join(chunks))
+        except ValueError as e:
+            raise HTTPException(400, detail=f"请求体不是合法 JSON: {e}") from e
+        if not isinstance(data, dict):
+            raise HTTPException(422, detail="请求体必须是 JSON 对象")
+        return data
+
+    def _parse_payload(model: Any, data: dict[str, Any]) -> Any:
+        """JSON dict → pydantic 模型，ValidationError 归一为 422。"""
+        from fastapi import HTTPException
+        from pydantic import ValidationError
+
+        try:
+            return model.model_validate(data)
+        except ValidationError as e:
+            raise HTTPException(422, detail=str(e)) from e
 
     @router.get("/api/meta")
     async def get_meta(
         request: Request,
+        response: Response,
         authorization: str | None = Header(None),
         x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
     ) -> dict[str, Any]:
         _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
         import importlib.metadata
 
         from nonebot import get_bots
@@ -216,22 +286,26 @@ def build_router() -> "APIRouter":
     @router.get("/api/groups")
     async def get_groups(
         request: Request,
+        response: Response,
         authorization: str | None = Header(None),
         x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
     ) -> dict[str, Any]:
         _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
         return await groups.collect_groups()
 
     @router.put("/api/groups/{group_key}")
     async def put_group_settings(
         group_key: str,
-        payload: GroupSettingsPayload,
         request: Request,
+        response: Response,
         authorization: str | None = Header(None),
         x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
     ) -> dict[str, Any]:
         _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
         _validate_group_key(group_key)
+        payload: GroupSettingsPayload = _parse_payload(GroupSettingsPayload, await _read_json_body(request))
         changed: dict[str, Any] = {}
         if payload.disabled is not None:
             changed["disabled"] = set_group_disabled_platforms(group_key, _validate_platforms(payload.disabled))
@@ -239,78 +313,99 @@ def build_router() -> "APIRouter":
             changed["slides_legacy"] = set_slides_legacy_mode_for(group_key, payload.slides_legacy)
         if not changed:
             raise HTTPException(422, detail="请求体不含任何可写设置（null 字段不产生变更）")
+        groups.invalidate_cache()
+        logger.info(f"admin_page: 群设置变更 group={group_key} {changed} ip={_client_ip(request)}")
         return {"ok": True, "changed": changed}
 
     @router.put("/api/global")
     async def put_global_platform(
-        payload: GlobalPlatformPayload,
         request: Request,
+        response: Response,
         authorization: str | None = Header(None),
         x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
     ) -> dict[str, Any]:
         """全局平台开关（作用于所有群聊，私聊不受限）。"""
         _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
+        payload: GlobalPlatformPayload = _parse_payload(GlobalPlatformPayload, await _read_json_body(request))
         _validate_platforms([payload.platform])
         changed = set_platform_enabled(GLOBAL_GROUP_KEY, payload.platform, payload.enabled)
+        groups.invalidate_cache()
+        logger.info(
+            f"admin_page: 全局平台开关 platform={payload.platform} enabled={payload.enabled} ip={_client_ip(request)}"
+        )
         return {"ok": True, "changed": changed, "global_disabled": sorted(global_disabled_platforms())}
 
     @router.put("/api/global/all")
     async def put_global_all(
-        payload: GlobalAllPayload,
         request: Request,
+        response: Response,
         authorization: str | None = Header(None),
         x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
     ) -> dict[str, Any]:
         """整体操作全局定制：enabled=false 全平台关闭，enabled=true 清空定制（恢复全开）。"""
         _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
+        payload: GlobalAllPayload = _parse_payload(GlobalAllPayload, await _read_json_body(request))
         changed = set_all_platforms_enabled(GLOBAL_GROUP_KEY, payload.enabled)
+        groups.invalidate_cache()
+        logger.info(f"admin_page: 全局整体操作 enabled={payload.enabled} ip={_client_ip(request)}")
         return {"ok": True, "changed": changed, "global_disabled": sorted(global_disabled_platforms())}
 
     @router.put("/api/config")
     async def put_config(
         request: Request,
-        payload: dict[str, Any] = Body(...),
+        response: Response,
         authorization: str | None = Header(None),
         x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
     ) -> dict[str, Any]:
         _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
+        payload = await _read_json_body(request)
         if not payload:
             raise HTTPException(422, detail="请求体为空")
         try:
             saved = overrides_mod.apply_updates(pconfig, payload, overrides_mod.overrides_path(pconfig.data_dir))
         except ValueError as e:
             raise HTTPException(422, detail=str(e)) from e
-        logger.info(f"admin_page: 运行时配置已更新: {', '.join(sorted(payload))}")
+        logger.info(f"admin_page: 运行时配置已更新: {', '.join(sorted(payload))} ip={_client_ip(request)}")
         return {"ok": True, "overrides": saved}
 
     @router.delete("/api/config")
     async def delete_config_overrides(
-        payload: OverrideRemovePayload,
         request: Request,
+        response: Response,
         authorization: str | None = Header(None),
         x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
     ) -> dict[str, Any]:
         """移除配置覆盖（回落 .env 值），body: ``{"keys": ["parser_max_size", ...]}``。"""
         _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
+        payload: OverrideRemovePayload = _parse_payload(OverrideRemovePayload, await _read_json_body(request))
         try:
             saved = overrides_mod.remove_overrides(
                 pconfig, payload.keys, overrides_mod.overrides_path(pconfig.data_dir)
             )
         except ValueError as e:
             raise HTTPException(422, detail=str(e)) from e
+        logger.info(f"admin_page: 配置覆盖回落 {payload.keys} ip={_client_ip(request)}")
         return {"ok": True, "overrides": saved}
 
     @router.put("/api/blacklist")
     async def put_blacklist(
-        payload: BlacklistPayload,
         request: Request,
+        response: Response,
         authorization: str | None = Header(None),
         x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
     ) -> dict[str, Any]:
         _check_auth(request, authorization, x_admin_token)
+        response.headers["Cache-Control"] = "no-store"
         from ..config import gconfig
 
+        payload: BlacklistPayload = _parse_payload(BlacklistPayload, await _read_json_body(request))
         user_id = payload.user_id.strip()
+        if not user_id:
+            raise HTTPException(422, detail="user_id 不能为空（纯空白）")
         if payload.action == "add":
             if user_id in set(gconfig.superusers):
                 raise HTTPException(422, detail="不可拉黑 SUPERUSER")
@@ -319,6 +414,7 @@ def build_router() -> "APIRouter":
             changed = auth.remove_blacklist(user_id)
         if not changed:
             raise HTTPException(409, detail="状态未变化（已在/不在黑名单）")
+        logger.info(f"admin_page: 黑名单 {payload.action} user={user_id} ip={_client_ip(request)}")
         return {"ok": True, "blacklist": auth.get_blacklist()}
 
     return router

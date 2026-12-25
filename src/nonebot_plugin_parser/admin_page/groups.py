@@ -77,12 +77,31 @@ async def _collect_bot(bot: Any, live: dict[str, dict[str, Any]]) -> dict[str, A
         g["bots"].append(bot.self_id)
         if not g["name"] and scene.name:
             g["name"] = scene.name
-    entry["groups"] = len(scenes)
+    entry["groups"] = sum(1 for s in scenes if s.is_group)  # 与页面群列表同一口径
     return entry
+
+
+_GROUPS_CACHE_TTL = 3.0
+"""群列表进程内缓存 TTL（秒）：页面手动刷新连点时不再每次都打协议端
+（get_group_list 放大面），3s 内复用上次结果；设置读取不受缓存影响
+（settings 段在缓存命中时也会原样返回，属可接受的展示级陈旧）。"""
+
+_cache_lock = asyncio.Lock()
+_cache: tuple[float, dict[str, Any]] | None = None
+
+
+def invalidate_cache() -> None:
+    """设置写入后使群列表缓存失效（避免刷新看到最长 3s 的陈旧开关状态）。"""
+    global _cache
+    _cache = None
 
 
 async def collect_groups() -> dict[str, Any]:
     """实时采集全部在线 bot 的群列表，并合并群级设置与离线定制群。
+
+    带 3s 进程内 TTL 缓存（锁内单飞），多管理员/多标签页连点刷新不放大协议端负载。
+    注意：TTL 窗口内的调用方拿到的是**同一 dict 对象**（当前唯一调用方 FastAPI
+    序列化只读不改）；未来若有服务端调用方要改写返回值，须先深拷贝。
 
     返回::
 
@@ -90,6 +109,18 @@ async def collect_groups() -> dict[str, Any]:
          "groups": [{group_key, group_id, name, scope, bots, online,
                      disabled: [群级定制关闭平台], global_disabled, slides_legacy}]}
     """
+    global _cache
+    import time
+
+    async with _cache_lock:
+        if _cache is not None and time.monotonic() - _cache[0] < _GROUPS_CACHE_TTL:
+            return _cache[1]
+        result = await _collect_all()
+        _cache = (time.monotonic(), result)
+        return result
+
+
+async def _collect_all() -> dict[str, Any]:
     from nonebot import get_bots
 
     from ..platform_switch import (

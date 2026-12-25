@@ -20,6 +20,7 @@
 导入本模块，任何插件内模块级反向依赖都会成环（import graph 规则①）。
 """
 
+import re
 import json
 import math
 from typing import Any
@@ -173,7 +174,12 @@ def _coerce_in(key: str, value: Any) -> Any:
     if key == "parser_force_prefix":
         return str(value).strip()
     if key == "parser_tdl_ns":
-        return str(value).strip()
+        # 消费点会拼进子进程 argv 与 Path(tdl 会话目录)，收紧字符集禁路径语义
+        # 与前置 -/.（防 argv flag 形态与目录级 ..，纯纵深）
+        ns = str(value).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", ns) or ns.startswith(("-", ".")) or "/" in ns or "\\" in ns:
+            raise ValueError("parser_tdl_ns 仅允许字母/数字/点/下划线/连字符（≤64 字符，禁路径分隔符与前导 -/.）")
+        return ns
     return value
 
 

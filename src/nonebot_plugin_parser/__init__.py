@@ -216,8 +216,13 @@ async def _cleanup_tg_2fa_pending():
         logger.exception("tg 2fa pending 清理 job 异常")
 
 
-# 异步解析 API(HTTP 提交链接 → 任务ID → 轮询结果)。
+# 异步解析 API(HTTP 提交链接 → 任务ID → 轮询结果)与 Web 管理页(浏览器管理
+# 所有群的解析开关/运行时配置, 实时群列表)。
 # import 即注册 startup/shutdown 钩子; 未启用/缺 fastapi/非 FastAPI driver 时
-# startup 内部静默降级(仅 log), 不影响其余功能。置于末尾: 其 startup 里的
+# startup 内部静默降级(仅 log), 不影响其余功能。置于末尾: api 的 startup 里的
 # stale 标记依赖 DB 初始化, 且 hooks 按注册顺序执行, 保持在 matcher 注册之后。
-from . import api  # noqa: F401
+# 两者启用条件、鉴权、生命周期完全独立, 无依赖关系。
+from . import (  # noqa: F401
+    api,
+    admin_page,
+)

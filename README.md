@@ -505,6 +505,14 @@ parser_rcache_skip_keywords=["live.bili", "live.douyin", "webcast.amemv"]
 # [可选] 同链接并发请求合并（默认开）：同一 (链接, 会话画像) 已有请求在解析时，
 # 后到者等待其完成后按缓存命中处理，不再各自回源请求上游。置 false 恢复并行解析
 parser_parse_coalesce=True
+
+# [可选] Web 管理页（浏览器管理所有群的解析开关/运行时配置/黑名单，实时读取群列表）
+# 访问 http://<host>:<port>/parser/admin；需安装 extras: uv add "nonebot-plugin-parser[api]"
+# 三项齐备才注册路由（enabled + token + fastapi driver），缺任一仅 log 不报错
+parser_admin_page_enabled=false
+# 管理页访问令牌（建议 openssl rand -hex 32 生成），独立于 parser_api_token：
+# 管理页权限面远大于解析 API，不共享 token。请仅经内网/Tailscale 访问，勿暴露公网
+parser_admin_page_token=""
 ```
 
 </details>

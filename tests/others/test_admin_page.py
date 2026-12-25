@@ -1,0 +1,414 @@
+"""Web 管理页（admin_page/ 包）的行为测试。
+
+覆盖：鉴权三态（401/403/429）与双 header 形态、meta 内容、实时群列表采集
+（mock uninfo interface，群键口径与 get_group_key 一致）、群级开关写入、
+全局通配开关、运行时配置覆盖（校验/落盘/回落）、黑名单管理、群键校验、
+平台名白名单。
+
+路由挂独立 FastAPI app（不依赖 driver 配置），fastapi 由 dev 依赖提供；
+全局态（platform_switch / slides / blacklist / grants）全部 monkeypatch 隔离，
+不落真实数据目录。
+"""
+
+import enum
+from typing import Any
+
+import pytest
+
+AUTH = {"Authorization": "Bearer admin-token-123"}
+
+
+# ── 全局态隔离夹具 ──────────────────────────────────────────────────
+
+
+@pytest.fixture(autouse=True)
+async def admin_env(tmp_path, monkeypatch):
+    """独立 token / 数据目录 / 限流桶 / 全局态，不落真实目录。"""
+    from nonebot_plugin_parser.config import pconfig
+
+    monkeypatch.setattr(pconfig, "parser_admin_page_token", "admin-token-123")
+    # overrides 落盘跟随 data_dir：指向 tmp_path，测试互不污染
+    monkeypatch.setattr("nonebot_plugin_parser.config._data_dir", tmp_path)
+
+    # 全局态：进程级单例 dict/set，直接替换 + 写盘 no-op
+    import nonebot_plugin_parser.platform_switch as ps_mod
+    import nonebot_plugin_parser.douyin_slides_switch as slides_mod
+    from nonebot_plugin_parser.matchers import auth
+
+    monkeypatch.setattr(ps_mod, "_DISABLED_PLATFORMS_DICT", {})
+    monkeypatch.setattr(ps_mod, "save_disabled_platforms", lambda: None)
+    monkeypatch.setattr(slides_mod, "_LEGACY_GROUPS", set())
+    monkeypatch.setattr(slides_mod, "save_legacy_groups", lambda: None)
+    monkeypatch.setattr(auth, "_BLACKLIST", set())
+    monkeypatch.setattr(auth, "_save_blacklist", lambda: None)
+    monkeypatch.setattr(auth, "_GRANTS", {"global": {}, "groups": {}})
+    monkeypatch.setattr(auth, "_save_grants", lambda: None)
+
+    from nonebot_plugin_parser.admin_page import routes
+
+    routes._rate_buckets.clear()
+    yield
+    routes._rate_buckets.clear()
+
+
+@pytest.fixture
+async def client(admin_env):
+    from httpx import AsyncClient, ASGITransport
+    from fastapi import FastAPI
+
+    from nonebot_plugin_parser.admin_page.routes import build_router
+
+    app = FastAPI()
+    app.include_router(build_router())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://admin.test") as ac:
+        yield ac
+
+
+# ── 鉴权 ────────────────────────────────────────────────────────────
+
+
+async def test_auth_missing_token_401(client):
+    assert (await client.get("/parser/admin/api/meta")).status_code == 401
+
+
+async def test_auth_wrong_token_403(client):
+    r = await client.get("/parser/admin/api/meta", headers={"Authorization": "Bearer wrong"})
+    assert r.status_code == 403
+
+
+async def test_auth_x_admin_token_header(client):
+    r = await client.get("/parser/admin/api/meta", headers={"X-Admin-Token": "admin-token-123"})
+    assert r.status_code == 200
+
+
+async def test_auth_rate_limited_429(client):
+    for _ in range(10):
+        await client.get("/parser/admin/api/meta", headers={"Authorization": "Bearer wrong"})
+    r = await client.get("/parser/admin/api/meta", headers=AUTH)
+    assert r.status_code == 429
+    assert "Retry-After" in r.headers
+
+
+async def test_admin_page_html_no_auth(client):
+    """静态壳不含数据也不鉴权，可直接取。"""
+    r = await client.get("/parser/admin")
+    assert r.status_code == 200
+    assert "Parser 管理页" in r.text
+    assert "no-store" in r.headers.get("cache-control", "")
+
+
+# ── meta ────────────────────────────────────────────────────────────
+
+
+async def test_meta_payload_shape(client, monkeypatch):
+    from nonebot_plugin_parser.matchers import auth
+
+    monkeypatch.setattr(auth, "_GRANTS", {"global": {"10086": []}, "groups": {"QQClient_42": {"10010": ["强制解析"]}}})
+    r = await client.get("/parser/admin/api/meta", headers=AUTH)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["platforms"], "平台目录为空"
+    douyin = next(p for p in body["platforms"] if p["value"] == "douyin")
+    assert douyin["name"] == "抖音"
+    assert isinstance(body["global_disabled"], list)
+    assert set(body["config"])
+    assert all({"type", "value", "overridden", "env_value"} <= set(v) for v in body["config"].values())
+    assert body["blacklist"] == []
+    assert body["grants"]["global"] == {"10086": []}
+
+
+# ── 实时群列表 ──────────────────────────────────────────────────────
+
+
+class _FakeScope(str, enum.Enum):
+    """行为对齐 uninfo 的 StrEnum（f-string 产出 value）。"""
+
+    qq_client = "QQClient"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class _FakeScene:
+    def __init__(self, id: str, name: str):
+        self.id = id
+        self.name = name
+        self.is_group = True
+        self.is_private = False
+
+
+class _FakeAdapter:
+    def get_name(self) -> str:
+        return "OneBot v11"
+
+
+class _FakeBot:
+    def __init__(self, self_id: str):
+        self.self_id = self_id
+        self.adapter = _FakeAdapter()
+
+
+class _FakeInterface:
+    def __init__(self, scenes: list[_FakeScene]):
+        self._scenes = scenes
+
+    def basic_info(self) -> dict[str, Any]:
+        return {"self_id": "10000", "adapter": "onebot11", "scope": _FakeScope.qq_client}
+
+    async def get_scenes(self, scene_type: Any, **_: Any) -> list[_FakeScene]:
+        return self._scenes
+
+
+async def test_groups_realtime_and_offline_merge(client, monkeypatch):
+    """在线群实时采集 + 群键口径与 get_group_key 一致 + 离线定制群合并。"""
+    from types import SimpleNamespace
+
+    import nonebot as nb
+    import nonebot_plugin_uninfo as uninfo
+
+    import nonebot_plugin_parser.platform_switch as ps_mod
+    from nonebot_plugin_parser.platform_switch import get_group_key
+    from nonebot_plugin_parser.douyin_slides_switch import set_slides_legacy_mode_for
+
+    expected_key = f"{_FakeScope.qq_client}_123"
+    scenes = [_FakeScene("123", "测试群"), _FakeScene("456", "二号群")]
+    monkeypatch.setattr(nb, "get_bots", lambda: {"10000": _FakeBot("10000")})
+    monkeypatch.setattr(uninfo, "get_interface", lambda bot: _FakeInterface(scenes))
+
+    # 预置：离线定制群（无 bot 在线）+ 在线群定制 + slides
+    ps_mod._DISABLED_PLATFORMS_DICT["QQClient_999"] = {"nga"}
+    set_slides_legacy_mode_for("QQClient_123", True)
+
+    r = await client.get("/parser/admin/api/groups", headers=AUTH)
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["bots"]) == 1
+    assert body["bots"][0]["error"] is None
+    by_key = {g["group_key"]: g for g in body["groups"]}
+    # 群键口径：与消息链路 get_group_key 完全一致（同 f-string 形态，跨枚举字符串化行为）
+    assert get_group_key(SimpleNamespace(scope=_FakeScope.qq_client, scene_path="123")) == expected_key
+    assert expected_key in by_key, f"群键口径不一致: {list(by_key)}"
+    g = by_key[expected_key]
+    assert g["online"]
+    assert g["bots"] == ["10000"]
+    assert g["name"] == "测试群"
+    assert g["slides_legacy"] is True
+    assert g["disabled"] == []
+    # 离线定制群照常呈现
+    off = by_key["QQClient_999"]
+    assert off["online"] is False
+    assert off["disabled"] == ["nga"]
+
+
+async def test_groups_bot_error_isolated(client, monkeypatch):
+    """单 bot 查询失败不连坐整页，错误落在该 bot 行。"""
+    import nonebot as nb
+    import nonebot_plugin_uninfo as uninfo
+
+    class _Boom:
+        self_id = "boom"
+        adapter = _FakeAdapter()
+
+    monkeypatch.setattr(nb, "get_bots", lambda: {"boom": _Boom()})
+    monkeypatch.setattr(uninfo, "get_interface", lambda bot: None)
+
+    r = await client.get("/parser/admin/api/groups", headers=AUTH)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["bots"][0]["error"]
+    assert "uninfo" in body["bots"][0]["error"]
+    assert body["groups"] == []
+
+
+# ── 群级 / 全局开关写入 ─────────────────────────────────────────────
+
+
+async def test_put_group_settings_disabled_and_slides(client):
+    key = "QQClient_42"
+    r = await client.put(
+        f"/parser/admin/api/groups/{key}",
+        headers=AUTH,
+        json={"disabled": ["douyin", "bilibili"], "slides_legacy": True},
+    )
+    assert r.status_code == 200
+    from nonebot_plugin_parser.platform_switch import group_disabled_platforms
+    from nonebot_plugin_parser.douyin_slides_switch import is_slides_legacy_group
+
+    assert group_disabled_platforms(key) == {"douyin", "bilibili"}
+    assert is_slides_legacy_group(key) is True
+
+    # 整组替换语义：新集合覆盖旧集合
+    r = await client.put(
+        f"/parser/admin/api/groups/{key}", headers=AUTH, json={"disabled": ["weibo"], "slides_legacy": False}
+    )
+    assert r.status_code == 200
+    assert group_disabled_platforms(key) == {"weibo"}
+    assert is_slides_legacy_group(key) is False
+
+    # 空集合 = 清空定制，键整移除
+    r = await client.put(f"/parser/admin/api/groups/{key}", headers=AUTH, json={"disabled": []})
+    assert r.status_code == 200
+    assert group_disabled_platforms(key) == set()
+
+
+async def test_put_group_settings_unknown_platform_422(client):
+    r = await client.put("/parser/admin/api/groups/QQClient_42", headers=AUTH, json={"disabled": ["not-a-platform"]})
+    assert r.status_code == 422
+
+
+async def test_put_group_settings_invalid_key_422(client):
+    for bad in ("*", "含 空格 key", "a" * 200):
+        r = await client.put(f"/parser/admin/api/groups/{bad}", headers=AUTH, json={"slides_legacy": True})
+        assert r.status_code == 422, bad
+
+
+async def test_global_platform_switch_affects_groups(client):
+    """全局通配：所有群生效、私聊不受限、群级并入判定。"""
+    from nonebot_plugin_parser.platform_switch import global_disabled_platforms, combined_disabled_platforms
+
+    r = await client.put("/parser/admin/api/global", headers=AUTH, json={"platform": "douyin", "enabled": False})
+    assert r.status_code == 200
+    assert global_disabled_platforms() == {"douyin"}
+    assert combined_disabled_platforms("QQClient_42") == {"douyin"}
+
+    # 群级定制叠加
+    await client.put("/parser/admin/api/groups/QQClient_42", headers=AUTH, json={"disabled": ["nga"]})
+    assert combined_disabled_platforms("QQClient_42") == {"douyin", "nga"}
+
+    # 再开：全局键清掉 douyin（群级 nga 不受影响）
+    r = await client.put("/parser/admin/api/global", headers=AUTH, json={"platform": "douyin", "enabled": True})
+    assert r.status_code == 200
+    assert global_disabled_platforms() == set()
+    assert combined_disabled_platforms("QQClient_42") == {"nga"}
+
+
+async def test_global_all_switch(client):
+    from nonebot_plugin_parser.platform_switch import global_disabled_platforms
+
+    await client.put("/parser/admin/api/global", headers=AUTH, json={"platform": "nga", "enabled": False})
+    r = await client.put("/parser/admin/api/global/all", headers=AUTH, json={"enabled": True})
+    assert r.status_code == 200
+    assert r.json()["changed"] is True
+    assert global_disabled_platforms() == set()
+
+    r = await client.put("/parser/admin/api/global/all", headers=AUTH, json={"enabled": False})
+    assert r.status_code == 200
+    assert global_disabled_platforms()
+    assert len(global_disabled_platforms()) > 20
+
+
+# ── 运行时配置覆盖 ──────────────────────────────────────────────────
+
+
+async def test_config_put_valid_and_persisted(client, tmp_path, monkeypatch):
+    from nonebot_plugin_parser.config import pconfig
+
+    # API 会热改真实 pconfig 单例：pin 起始值，用例结束由 monkeypatch 还原，不泄漏给其它用例
+    monkeypatch.setattr(pconfig, "parser_max_size", 90)
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_max_size": 50})
+    assert r.status_code == 200
+    assert pconfig.parser_max_size == 50
+    saved_file = tmp_path / "runtime_overrides.json"
+    assert saved_file.exists()
+    assert '"parser_max_size": 50' in saved_file.read_text(encoding="utf-8")
+
+    # 整模型校验约束生效：ge=1 的字段传 0 → 422
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_max_size": 0})
+    assert r.status_code == 422
+    assert pconfig.parser_max_size == 50  # 坏值不落内存
+
+    # 白名单外键拒绝
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_api_token": "x"})
+    assert r.status_code == 422
+
+
+async def test_config_delete_restores_env_baseline(client, tmp_path, monkeypatch):
+    """「恢复默认」：移除覆盖后内存值回落启动期基线（.env 值）。"""
+    import json as _json
+
+    from nonebot_plugin_parser import overrides as overrides_mod
+    from nonebot_plugin_parser.config import pconfig
+
+    # 模拟启动基线（setitem 自动还原，不向模块级 dict 泄漏）
+    monkeypatch.setitem(overrides_mod._ENV_BASELINE, "parser_max_size", 90)
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_max_size": 66})
+    assert r.status_code == 200
+    assert pconfig.parser_max_size == 66
+
+    r = await client.request("DELETE", "/parser/admin/api/config", headers=AUTH, json={"keys": ["parser_max_size"]})
+    assert r.status_code == 200
+    assert pconfig.parser_max_size == 90
+    assert _json.loads((tmp_path / "runtime_overrides.json").read_text(encoding="utf-8")) == {}
+
+
+async def test_config_first_override_captures_baseline(client, tmp_path, monkeypatch):
+    """全新部署（启动时无覆盖文件）首改即留底：「恢复默认」不能静默失效。"""
+    from nonebot_plugin_parser import overrides as overrides_mod
+    from nonebot_plugin_parser.config import pconfig
+
+    monkeypatch.setattr(pconfig, "parser_max_size", 90)  # pin 起始值，结束自动还原
+    # 模拟"启动时无覆盖文件 → 基线未留底"：清空基线后直接走管理页首改
+    monkeypatch.delitem(overrides_mod._ENV_BASELINE, "parser_max_size")
+    r = await client.put("/parser/admin/api/config", headers=AUTH, json={"parser_max_size": 55})
+    assert r.status_code == 200
+    assert overrides_mod._ENV_BASELINE["parser_max_size"] == 90  # 首改已留底
+    assert pconfig.parser_max_size == 55
+
+    r = await client.request("DELETE", "/parser/admin/api/config", headers=AUTH, json={"keys": ["parser_max_size"]})
+    assert r.status_code == 200
+    assert pconfig.parser_max_size == 90  # 内存值真的回落了
+
+
+async def test_config_rejects_non_finite_numbers(client):
+    """裸 body 的 Infinity/NaN 字面量可穿过 json 解析与 ge 约束，必须显式拒绝。
+
+    浏览器 JSON.stringify 会把 Infinity 变 null（到不了这里），攻击路径是
+    curl 等客户端直接发裸 body——故用 raw content 打真实形态。
+    """
+    raw_headers = {**AUTH, "Content-Type": "application/json"}
+    r = await client.put("/parser/admin/api/config", headers=raw_headers, content=b'{"parser_max_size": Infinity}')
+    assert r.status_code == 422
+    r = await client.put("/parser/admin/api/config", headers=raw_headers, content=b'{"parser_parse_retry_delay": NaN}')
+    assert r.status_code == 422
+
+
+async def test_apply_saved_overrides_filters_and_applies(tmp_path, monkeypatch):
+    """启动语义：白名单键经整模型校验后应用，白名单外键跳过（容错不炸启动）。"""
+    import json as _json
+
+    from nonebot_plugin_parser import overrides as overrides_mod
+    from nonebot_plugin_parser.config import pconfig
+
+    (tmp_path / "runtime_overrides.json").write_text(
+        _json.dumps({"parser_max_size": 77, "parser_not_in_allowlist": 1}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(overrides_mod, "overrides_path", lambda _: tmp_path / "runtime_overrides.json")
+    # 基线留底读到的是"当前值"；结束后由 monkeypatch 还原，不污染其它用例
+    monkeypatch.setattr(pconfig, "parser_max_size", 90)
+
+    out = overrides_mod.apply_saved_overrides(pconfig)
+    assert out == ["parser_max_size"]
+    assert pconfig.parser_max_size == 77
+
+
+# ── 黑名单 ──────────────────────────────────────────────────────────
+
+
+async def test_blacklist_add_remove_and_conflict(client, monkeypatch):
+    from nonebot_plugin_parser.config import gconfig
+
+    monkeypatch.setattr(gconfig, "superusers", {"999"})
+    r = await client.put("/parser/admin/api/blacklist", headers=AUTH, json={"user_id": "12345", "action": "add"})
+    assert r.status_code == 200
+    assert r.json()["blacklist"] == ["12345"]
+    # 重复添加 → 409
+    r = await client.put("/parser/admin/api/blacklist", headers=AUTH, json={"user_id": "12345", "action": "add"})
+    assert r.status_code == 409
+    # SUPERUSER 拒拉黑
+    r = await client.put("/parser/admin/api/blacklist", headers=AUTH, json={"user_id": "999", "action": "add"})
+    assert r.status_code == 422
+    # 移除
+    r = await client.put("/parser/admin/api/blacklist", headers=AUTH, json={"user_id": "12345", "action": "remove"})
+    assert r.status_code == 200
+    assert r.json()["blacklist"] == []

@@ -338,6 +338,21 @@ class Config(BaseModel):
     为空时进入 local-only 模式（用本机持久化 nonce 派生，只认本机条目）；
     共享部署的所有主机必须一致，且**独立于 parser_api_token**（该 token 已发给 API
     调用方，不得再掌握条目签名能力）。轮换会使全部旧条目失效（自然过期）。"""
+    # ── Web 管理页（浏览器里管理所有群的解析开关与运行时配置） ─────────
+    parser_admin_page_enabled: bool = False
+    """是否启用 Web 管理页。
+
+    需要同时满足：安装 nonebot2[fastapi]（extras: ``api``）、driver 为 FastAPI、
+    配置 ``parser_admin_page_token``，缺任一项不注册路由（仅 log）。
+    """
+    parser_admin_page_token: str = ""
+    """Web 管理页的访问令牌（建议 ≥32 字节随机值，如 ``openssl rand -hex 32``）。
+
+    独立于 ``parser_api_token``：管理页能改所有群的开关与运行时配置，权限面远
+    大于解析 API，不共享 token 以免解析 API 的调用方拿到管理权。留空时即使
+    enabled=True 也不注册路由。
+    """
+
     parser_rcache_skip_keywords: list[str] = Field(
         default_factory=lambda: ["live.bili", "live.douyin", "webcast.amemv"]
     )
@@ -782,6 +797,16 @@ class Config(BaseModel):
         """不参与缓存的 handler keyword 列表"""
         return list(self.parser_rcache_skip_keywords)
 
+    @property
+    def admin_page_enabled(self) -> bool:
+        """是否启用 Web 管理页"""
+        return self.parser_admin_page_enabled
+
+    @property
+    def admin_page_token(self) -> str:
+        """Web 管理页访问令牌"""
+        return self.parser_admin_page_token.strip()
+
     def skip_result_cache(self, keyword: str) -> bool:
         """``keyword`` 是否为短时效内容（直播等）：本地与跨机结果缓存都不参与。"""
         return keyword in self.parser_rcache_skip_keywords
@@ -789,6 +814,13 @@ class Config(BaseModel):
 
 pconfig: Config = get_plugin_config(Config)
 """插件配置"""
+
+# 运行时配置覆盖层（Web 管理页写入的 .env 外热改值）：紧跟 pconfig 创建即应用，
+# 任何后续导入方看到的都是覆盖后的值。overrides 模块顶层只依赖标准库，此处
+# 模块级导入不会成环（import graph 规则①）。
+from .overrides import apply_saved_overrides as _apply_saved_overrides
+
+_apply_saved_overrides(pconfig)
 
 # 关闭 TLS 校验属于安全降级：登录 Cookie 与全部媒体都走这条链路，中间人可读可改。
 # 放在模块层而非 __init__，是为了让任何导入 config 的路径（含仅加载解析器的场景）

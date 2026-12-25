@@ -59,3 +59,32 @@ async def test_startup_registered_api_functionally(smoke_client):
     assert KEYWORD_PARSER_MAP, "startup 后 KEYWORD_PARSER_MAP 为空, 解析 matcher 未注册"
     # 5. 无执行协程残留（shutdown 语义可用）
     assert runner.registry == {}
+
+
+async def test_startup_registered_admin_page_functionally(smoke_client):
+    """会话 lifespan 后，管理页注册链真实存在且可用（与 API 冒烟同一防线）。"""
+    from nonebot_plugin_parser.config import pconfig
+    from nonebot_plugin_parser.admin_page import routes as admin_routes
+
+    # 防同会话更早的用例污染限流桶
+    admin_routes._rate_buckets.clear()
+    token = pconfig.admin_page_token
+
+    # 1. 静态壳不鉴权、可取、含标题
+    r = await smoke_client.get("/parser/admin")
+    assert r.status_code == 200
+    assert "Parser 管理页" in r.text
+    # 2. 数据端点：无 token 401（路由存在且鉴权生效），未知名 404
+    assert (await smoke_client.get("/parser/admin/api/meta")).status_code == 401
+    r404 = await smoke_client.get(
+        "/parser/admin/api/definitely-not-exist", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert r404.status_code == 404
+    # 3. 带 token 后 meta 端点真正可用（overrides / platform_switch / auth 链路全通）
+    r = await smoke_client.get("/parser/admin/api/meta", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["platforms"], "平台目录为空"
+    assert "config" in body
+    assert "groups" not in body
+    assert isinstance(body["global_disabled"], list)

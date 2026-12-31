@@ -184,6 +184,7 @@ def test_bypass_proxy_default_direct(monkeypatch):
     # 抖音 CDN 域名 → 直连（绕过代理）
     assert _bypass_proxy("https://p5-sign.douyinpic.com/cover.webp") is True
     assert _bypass_proxy("https://aweme.snssdk.com/aweme/v1/play/?video_id=x") is True
+    assert _bypass_proxy("https://www.douyin.com/aweme/v1/play/?video_id=x") is True
     # 非抖音域名 → 不绕过（走代理）
     assert _bypass_proxy("https://example.com/video.mp4") is False
 
@@ -197,6 +198,26 @@ def test_bypass_proxy_when_via_proxy(monkeypatch):
     # 抖音 CDN 域名 → 不绕过（走代理）
     assert _bypass_proxy("https://p5-sign.douyinpic.com/cover.webp") is False
     assert _bypass_proxy("https://aweme.snssdk.com/aweme/v1/play/?video_id=x") is False
+    assert _bypass_proxy("https://www.douyin.com/aweme/v1/play/?video_id=x") is False
+
+
+def test_use_curl_covers_play_api_domains():
+    """play API 两种域名（snssdk 旧形态 + douyin.com 迁移落点）都必须走 curl。
+
+    回归背景: 2026-12-31 生产日志确认 detail API 返回 www.douyin.com/aweme/v1/play/
+    形式, 而 _CURL_ONLY_DOMAINS 只有 snssdk.com, 导致 play 形式视频走 httpx + 代理
+    （2.4MB 耗时 55s, douyinvod 直链同环境 16MB/s）。
+    """
+    from nonebot_plugin_parser.download import _use_curl
+
+    assert _use_curl("https://aweme.snssdk.com/aweme/v1/play/?video_id=x") is True
+    assert _use_curl("https://www.douyin.com/aweme/v1/play/?video_id=x") is True
+    assert _use_curl("https://v26-web.douyinvod.com/video/tos/cn/x") is True
+    assert _use_curl("https://example.com/video.mp4") is False
+    # 否定边界: iesdouyin / 形近域 / 后缀攻击都不得命中（守住精确-or-子域语义）
+    assert _use_curl("https://www.iesdouyin.com/share/video/1") is False
+    assert _use_curl("https://www.notdouyin.com/video.mp4") is False
+    assert _use_curl("https://douyin.com.evil.com/video.mp4") is False
 
 
 # ── P2P host 过滤 + backup 轮换 ──────────────────────────────────────

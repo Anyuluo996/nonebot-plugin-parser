@@ -46,6 +46,10 @@ _CURL_ONLY_DOMAINS: frozenset[str] = frozenset(
         "img.nga.cn",
         # 抖音视频播放域名（重定向至 CDN）
         "snssdk.com",
+        # play API 的现行域名（aweme.snssdk.com 的迁移落点，2026-12-31 生产日志确认：
+        # detail API 返回 https://www.douyin.com/aweme/v1/play/）。漏掉会导致 play 形式
+        # 视频落到 httpx + 代理路径（实测 2.4MB 耗时 55s），与 snssdk.com 同等对待。
+        "douyin.com",
         # 抖音 CDN 域名（国内 CDN，走代理会导致 TLS 握手失败）
         "qtaeixd.com",
         "qtlde.com",
@@ -72,6 +76,8 @@ _CURL_ONLY_DOMAINS: frozenset[str] = frozenset(
 _DOUYIN_CDN_DOMAINS: frozenset[str] = frozenset(
     {
         "snssdk.com",
+        # play API 域名（www.douyin.com/aweme/v1/play/），与 snssdk.com 同类，国内直连
+        "douyin.com",
         "qtaeixd.com",
         "qtlde.com",
         "douyinvod.com",
